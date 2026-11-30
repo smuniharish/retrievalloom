@@ -55,13 +55,13 @@ dependencies = [
   "ranknexus>=0.1.0,<0.2",
   "rapidfuzz>=3.14.6,<4",
   "refresh-engine>=1.0.1,<2",
-  "resourcera>=0.2.1,<0.3",
+  "resourcera>=0.2.1,<0.5",
   "sqlalchemy[asyncio]>=2.1.9,<2.2",
   "structlog>=26.1.0",
 ]
 
 [project.optional-dependencies]
-graph = ["ladybug>=0.22.3,<0.23"]
+graph = ["ladybug>=0.22.3,<0.24"]
 structure = ["pytreesearch>=1.1.1,<2"]
 testing = ["pytest>=9.2.0", "pytest-asyncio>=1.5.0"]
 all = ["retrievalloom[graph,structure,postgres]"]
