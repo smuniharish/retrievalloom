@@ -45,6 +45,13 @@ intentionally not backward compatible; see "Migration from 0.2" below.
 - The offloader releases each concurrency slot and RESOURCERA reservation
   exactly once, after the worker finishes, even when the caller timed out or
   was cancelled.
+- `OffloaderConfig.admission_wait_timeout` defaults to `None`, which derives
+  the wait from the resource manager in use (`provider_timeout_seconds + 4 ×
+  cpu_memory_interval_seconds`, 13 s with resourcera defaults). The previous
+  fixed 5 s was shorter than resourcera's own sampling cycle under host
+  pressure, so GIL-bound threads that delayed one memory sample turned into
+  "capacity unknown or stale" rejections. `ResourceAdmissionError.details`
+  now includes resourcera's `reason`.
 - Upgraded to agxai 2, refresh-engine 2, resourcera 0.5 and ladybug 0.23, and
   every other direct dependency to its latest stable release. Ladybug's buffer
   pool defaults to the backend's own size (`buffer_pool_size=None`).

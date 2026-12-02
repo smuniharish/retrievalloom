@@ -203,7 +203,7 @@ how much of it one tenant may use. See
 | `max_cpu_jobs` | `None` |
 | `workload_limits` | `{}` |
 | `max_concurrent_jobs_per_tenant` | `4` |
-| `admission_wait_timeout` | `5` |
+| `admission_wait_timeout` | `None` (derived from the resource manager; 13 s with resourcera defaults) |
 | `memory_per_job` | `"16MB"` |
 | `cpu_per_job` | `None` |
 | `shutdown_timeout` | `30` |

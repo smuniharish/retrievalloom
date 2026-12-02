@@ -59,7 +59,10 @@ In-memory indexes are rebuilt by the first background round. Call
 `LifecycleConfig(background=False)`.
 
 **`ResourceAdmissionError` under load.**
-The offloader could not reserve memory or CPU capacity in time. Lower
+The offloader could not reserve memory or CPU capacity in time; the error's
+`details["reason"]` holds resourcera's reason. If it reports memory capacity
+`"unknown or stale"`, CPU-bound threads are starving resourcera's sampler: set
+`OffloaderConfig.max_cpu_jobs` to cap them. Otherwise lower
 `OffloaderConfig.memory_per_job`, raise `admission_wait_timeout`, give the
 engine a larger `ResourceManager`, or reduce concurrency.
 
