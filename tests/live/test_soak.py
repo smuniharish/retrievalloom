@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-import gc
+import subprocess
+import sys
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from resourcera import ResourceConfig, ResourceManager
 
 from retrievalloom import (
     Components,
@@ -27,6 +30,7 @@ from retrievalloom.domain.retrieval import ResultStatus
 from retrievalloom.runtime.offloader import WorkloadKind
 from tests.fakes import HashEmbedding
 from tests.live.conftest import running_engine
+from tests.support import SHARED
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -92,11 +96,6 @@ class LagProbe:
             self.worst = max(self.worst, loop.time() - start - self.interval)
 
     async def __aenter__(self) -> LagProbe:
-        # Earlier live tests leave large model heaps behind; a full collection over them
-        # pauses the interpreter for ~0.3s regardless of library behaviour. Freezing the
-        # pre-existing heap makes the probe measure stalls caused by the code under test.
-        gc.collect()
-        gc.freeze()
         self._task = asyncio.create_task(self._run())
         return self
 
@@ -104,11 +103,31 @@ class LagProbe:
         assert self._task is not None
         self._task.cancel()
         await asyncio.gather(self._task, return_exceptions=True)
-        gc.unfreeze()
 
 
-async def test_event_loop_stays_responsive_under_load(tmp_path: object) -> None:
-    """Ingest and 120 concurrent retrievals never stall the loop: blocking work is offloaded."""
+def test_event_loop_stays_responsive_under_load() -> None:
+    """Ingest and 120 concurrent retrievals never stall the loop: blocking work is offloaded.
+
+    The probe measures the whole interpreter, so it runs in a fresh process: heaps and
+    threads left by earlier live tests (loaded models, examples) would otherwise stall
+    the loop regardless of library behaviour.
+    """
+    completed = subprocess.run(
+        [sys.executable, "-m", "tests.live.test_soak"],
+        cwd=Path(__file__).parents[2],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=300,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr[-4000:]
+    worst = float(completed.stdout.strip().splitlines()[-1])
+    assert worst < 0.25, f"event loop stalled for {worst:.3f}s"
+
+
+async def _measure_worst_stall() -> float:
     scope = Scope(tenant_id="acme")
     retrieval = RetrievalConfig(
         embedding_cache_size=0,
@@ -128,7 +147,7 @@ async def test_event_loop_stays_responsive_under_load(tmp_path: object) -> None:
             )
         assert all(result.status is ResultStatus.COMPLETE for result in results)
         assert all(result.evidence for result in results)
-    assert probe.worst < 0.25, f"event loop stalled for {probe.worst:.3f}s"
+    return probe.worst
 
 
 async def test_tenant_backpressure_isolates_noisy_tenant() -> None:
@@ -188,3 +207,19 @@ async def test_graceful_shutdown_drains_in_flight_work() -> None:
         assert all(result.status is ResultStatus.COMPLETE for result in results)
         with pytest.raises(LifecycleError):
             await engine.retrieve(RetrievalRequest(query="after close", scope=scope))
+
+
+async def _child_main() -> float:
+    """Run the measurement with the session fixture's resource manager configuration."""
+    manager = ResourceManager(ResourceConfig(cpu_budget_fraction=0.25))
+    await manager.start()
+    SHARED.append(manager)
+    try:
+        return await _measure_worst_stall()
+    finally:
+        SHARED.clear()
+        await manager.close()
+
+
+if __name__ == "__main__":
+    print(asyncio.run(_child_main()))  # noqa: T201 - read by the parent test
