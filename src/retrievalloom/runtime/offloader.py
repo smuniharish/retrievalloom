@@ -85,12 +85,14 @@ class OffloaderConfig(FrozenModel):
         admission_wait_timeout: Seconds to wait for resourcera admission. ``None`` (the
             default) derives it from the resource manager in use as
             ``provider_timeout_seconds + 4 * cpu_memory_interval_seconds`` (13 s with
-            resourcera defaults): under host pressure resourcera samples every two
-            intervals and readings stay fresh for two, so CPU-bound threads that delay
-            or abandon one sample leave memory capacity briefly "unknown or stale". The
-            derived wait outlasts one abandoned sample plus one pressured sampling cycle
-            instead of rejecting work a fresh reading would admit. A caller's deadline
-            or cancellation still ends the wait early.
+            resourcera defaults). Under CPU pressure resourcera samples every two
+            intervals and a reading stays fresh for exactly two, so any delay in taking
+            a sample (for example busy Python threads competing for the GIL) leaves
+            memory capacity briefly "unknown or stale"; the derived wait outlasts an
+            abandoned sample plus one pressured cycle. It cannot help once busy threads
+            starve the whole process, including the event loop; rejections there are
+            backpressure (``details["timed_out"]`` is true). A caller's deadline or
+            cancellation still ends the wait early.
         memory_per_job: Memory requirement declared per job.
         cpu_per_job: Optional CPU requirement (needs warm resourcera samples).
         shutdown_timeout: Seconds ``close`` waits for running threads.
@@ -344,7 +346,11 @@ class Offloader:
             _release_slots(slots)
             raise ResourceAdmissionError(
                 "resource admission rejected the job",
-                details={"workload": kind.value, "reason": str(exc)},
+                details={
+                    "workload": kind.value,
+                    "reason": str(exc),
+                    "timed_out": isinstance(exc, AdmissionRejectedError) and exc.timed_out,
+                },
             ) from exc
         except BaseException:
             _release_slots(slots)

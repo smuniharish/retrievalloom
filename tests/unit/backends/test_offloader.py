@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-from resourcera import ResourceError, ResourceManager, WorkloadProfile
+from resourcera import AdmissionRejectedError, ResourceError, ResourceManager, WorkloadProfile
 
 from retrievalloom.errors import LifecycleError, OperationTimeoutError, ResourceAdmissionError
 from retrievalloom.runtime.offloader import Offloader, OffloaderConfig, WorkloadKind
@@ -35,6 +35,9 @@ class FakeManager:
         action = self.script.pop(0) if self.script else "grant"
         if action == "reject":
             raise ResourceError("no capacity")
+        if action == "timeout":
+            decision = SimpleNamespace(reason="Admission timed out.")
+            raise AdmissionRejectedError(cast("Any", decision), timed_out=True)
         if action == "block":
             await asyncio.Event().wait()
         return SimpleNamespace(id=f"lease-{len(self.requirements)}")
@@ -171,13 +174,19 @@ async def test_workload_kinds_map_to_profiles() -> None:
     assert manager.released == ["lease-1", "lease-2"]
 
 
-async def test_admission_rejection_is_structured_and_frees_the_tenant_slot() -> None:
-    manager = FakeManager("reject")
+@pytest.mark.parametrize(
+    ("action", "reason", "timed_out"),
+    [("reject", "no capacity", False), ("timeout", "Admission timed out.", True)],
+)
+async def test_admission_rejection_is_structured_and_frees_the_tenant_slot(
+    action: str, reason: str, timed_out: bool
+) -> None:
+    manager = FakeManager(action)
     offloader = await started(fake(manager), max_concurrent_jobs_per_tenant=1)
     try:
         with pytest.raises(ResourceAdmissionError) as caught:
             await offloader.run(WorkloadKind.NLI, int, tenant="t1")
-        assert caught.value.details == {"workload": "nli", "reason": "no capacity"}
+        assert caught.value.details == {"workload": "nli", "reason": reason, "timed_out": timed_out}
         # The single tenant slot was returned: the next job is admitted immediately.
         assert await asyncio.wait_for(offloader.run(WorkloadKind.NLI, int, tenant="t1"), 2) == 0
     finally:

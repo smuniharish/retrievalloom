@@ -49,9 +49,12 @@ intentionally not backward compatible; see "Migration from 0.2" below.
   the wait from the resource manager in use (`provider_timeout_seconds + 4 ×
   cpu_memory_interval_seconds`, 13 s with resourcera defaults). The previous
   fixed 5 s was shorter than resourcera's own sampling cycle under host
-  pressure, so GIL-bound threads that delayed one memory sample turned into
-  "capacity unknown or stale" rejections. `ResourceAdmissionError.details`
-  now includes resourcera's `reason`.
+  pressure, so a delayed memory sample turned into "capacity unknown or stale"
+  rejections. In a measurement with 12–16 busy application threads on a 20-core
+  host, rejections fell from about 40% to none. From about one busy thread per
+  core the process itself is starved and rejections remain as backpressure.
+  `ResourceAdmissionError.details` now includes resourcera's `reason` and
+  `timed_out`.
 - Upgraded to agxai 2, refresh-engine 2, resourcera 0.5 and ladybug 0.23, and
   every other direct dependency to its latest stable release. Ladybug's buffer
   pool defaults to the backend's own size (`buffer_pool_size=None`).
