@@ -26,10 +26,12 @@ class FakeManager:
     def __init__(self, *script: str) -> None:
         self.script = list(script)
         self.requirements: list[Any] = []
+        self.waits: list[float | None] = []
         self.released: list[Any] = []
 
     async def reserve(self, request: Any) -> Any:
         self.requirements.append(request.requirements)
+        self.waits.append(request.wait_timeout_seconds)
         action = self.script.pop(0) if self.script else "grant"
         if action == "reject":
             raise ResourceError("no capacity")
@@ -37,7 +39,9 @@ class FakeManager:
             await asyncio.Event().wait()
         return SimpleNamespace(id=f"lease-{len(self.requirements)}")
 
-    config = SimpleNamespace(max_concurrency=64)
+    config = SimpleNamespace(
+        max_concurrency=64, provider_timeout_seconds=5.0, cpu_memory_interval_seconds=2.0
+    )
 
     async def release(self, lease: Any) -> None:
         self.released.append(lease.id)
@@ -173,11 +177,25 @@ async def test_admission_rejection_is_structured_and_frees_the_tenant_slot() -> 
     try:
         with pytest.raises(ResourceAdmissionError) as caught:
             await offloader.run(WorkloadKind.NLI, int, tenant="t1")
-        assert caught.value.details == {"workload": "nli"}
+        assert caught.value.details == {"workload": "nli", "reason": "no capacity"}
         # The single tenant slot was returned: the next job is admitted immediately.
         assert await asyncio.wait_for(offloader.run(WorkloadKind.NLI, int, tenant="t1"), 2) == 0
     finally:
         await offloader.close()
+
+
+@pytest.mark.parametrize(("configured", "expected"), [(None, 13.0), (0.5, 0.5)])
+async def test_admission_wait_outlasts_a_stale_sampling_cycle(
+    configured: float | None, expected: float
+) -> None:
+    """The default wait covers one abandoned sample plus one pressured sampling cycle."""
+    manager = FakeManager()
+    offloader = await started(fake(manager), admission_wait_timeout=configured)
+    try:
+        await offloader.run(WorkloadKind.NLI, int)
+    finally:
+        await offloader.close()
+    assert manager.waits == [expected]
 
 
 async def test_cancel_during_admission_frees_the_tenant_slot() -> None:

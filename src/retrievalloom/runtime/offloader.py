@@ -82,7 +82,15 @@ class OffloaderConfig(FrozenModel):
             engine-owned thread pool, as in 0.1.
         max_concurrent_jobs_per_tenant: Default per-tenant fair-share limit; a tenant's
             ``TenantPolicy.max_concurrent_offloaded_jobs`` overrides it.
-        admission_wait_timeout: Seconds to wait for resourcera admission.
+        admission_wait_timeout: Seconds to wait for resourcera admission. ``None`` (the
+            default) derives it from the resource manager in use as
+            ``provider_timeout_seconds + 4 * cpu_memory_interval_seconds`` (13 s with
+            resourcera defaults): under host pressure resourcera samples every two
+            intervals and readings stay fresh for two, so CPU-bound threads that delay
+            or abandon one sample leave memory capacity briefly "unknown or stale". The
+            derived wait outlasts one abandoned sample plus one pressured sampling cycle
+            instead of rejecting work a fresh reading would admit. A caller's deadline
+            or cancellation still ends the wait early.
         memory_per_job: Memory requirement declared per job.
         cpu_per_job: Optional CPU requirement (needs warm resourcera samples).
         shutdown_timeout: Seconds ``close`` waits for running threads.
@@ -102,7 +110,7 @@ class OffloaderConfig(FrozenModel):
     max_cpu_jobs: int | None = Field(default=None, ge=1)
     workload_limits: dict[WorkloadKind, Annotated[int, Field(ge=1)]] = Field(default_factory=dict)
     max_concurrent_jobs_per_tenant: int = Field(default=4, ge=1)
-    admission_wait_timeout: float = Field(default=5.0, gt=0)
+    admission_wait_timeout: float | None = Field(default=None, gt=0)
     memory_per_job: str = "16MB"
     cpu_per_job: float | None = Field(default=None, gt=0)
     shutdown_timeout: float = Field(default=30.0, gt=0)
@@ -170,6 +178,7 @@ class Offloader:
         self._started = False
         self._closed = False
         self._resources_closed = False
+        self._admission_wait = self._config.admission_wait_timeout
 
     @property
     def resource_manager(self) -> ResourceManager | None:
@@ -189,6 +198,11 @@ class Offloader:
             self._resources = ResourceManager(self._config.resource_config)
         if self._owns_resources:
             await self._resources.start()
+        if self._admission_wait is None:
+            sampling = self._resources.config
+            self._admission_wait = (
+                sampling.provider_timeout_seconds + 4 * sampling.cpu_memory_interval_seconds
+            )
         setting = self._config.max_workers
         workers = concurrency_maximum(setting, self._ceiling)
         if isinstance(setting, AutoConcurrency):
@@ -323,13 +337,14 @@ class Offloader:
                 ReservationRequest(
                     requirements=self._requirements(kind),
                     wait=True,
-                    wait_timeout_seconds=self._config.admission_wait_timeout,
+                    wait_timeout_seconds=self._admission_wait,
                 )
             )
         except (AdmissionRejectedError, ResourceError) as exc:
             _release_slots(slots)
             raise ResourceAdmissionError(
-                "resource admission rejected the job", details={"workload": kind.value}
+                "resource admission rejected the job",
+                details={"workload": kind.value, "reason": str(exc)},
             ) from exc
         except BaseException:
             _release_slots(slots)
