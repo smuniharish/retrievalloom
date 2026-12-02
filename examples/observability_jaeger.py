@@ -38,6 +38,7 @@ from retrievalloom import (
     DocumentInput,
     EngineConfig,
     EngineResources,
+    EngineSetup,
     IngestionRequest,
     LifecycleConfig,
     RerankingConfig,
@@ -98,11 +99,13 @@ async def main() -> None:
         OpenTelemetryObservability(tracer_provider=provider, owns_provider=True),
     )
     engine = create_retrieval_engine(
-        EngineConfig(
-            retrieval=RetrievalConfig(reranking=RerankingConfig(enabled=False)),
-            lifecycle=LifecycleConfig(background=False),
-        ),
-        resources=EngineResources(xai_runtime=runtime),
+        EngineSetup(
+            config=EngineConfig(
+                retrieval=RetrievalConfig(reranking=RerankingConfig(enabled=False)),
+                lifecycle=LifecycleConfig(background=False),
+            ),
+            resources=EngineResources(xai_runtime=runtime),
+        )
     )
     request_tag = run_prefix("trace")
     log = structlog.get_logger("support-app")

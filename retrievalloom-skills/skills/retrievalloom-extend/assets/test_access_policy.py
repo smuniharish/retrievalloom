@@ -19,6 +19,7 @@ from retrievalloom import (
     DeleteRequest,
     DocumentInput,
     EngineConfig,
+    EngineSetup,
     Eq,
     IngestionRequest,
     LifecycleConfig,
@@ -47,11 +48,13 @@ def ids(result: RetrievalResult) -> list[str]:
 @pytest.fixture
 async def engine() -> AsyncIterator[RetrievalEngine]:
     engine = create_retrieval_engine(
-        EngineConfig(
-            retrieval=RetrievalConfig(reranking=RerankingConfig(enabled=False)),
-            lifecycle=LifecycleConfig(background=False),
-        ),
-        components=Components(access_policy=TeamAccessPolicy()),
+        EngineSetup(
+            config=EngineConfig(
+                retrieval=RetrievalConfig(reranking=RerankingConfig(enabled=False)),
+                lifecycle=LifecycleConfig(background=False),
+            ),
+            components=Components(access_policy=TeamAccessPolicy()),
+        )
     )
     async with engine:
         await engine.ingest(

@@ -60,7 +60,7 @@ from retrievalloom.lifecycle.derivation import (
 from retrievalloom.runtime.concurrency import AdaptiveLimiter
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Mapping, Sequence
+    from collections.abc import AsyncGenerator, Mapping, Sequence
 
     from retrievalloom.config import IngestionConfig
     from retrievalloom.contracts.models import (
@@ -146,7 +146,7 @@ class IngestionService:
         )
 
     @contextlib.asynccontextmanager
-    async def _extraction_slot(self) -> AsyncIterator[None]:
+    async def _extraction_slot(self) -> AsyncGenerator[None, None]:
         """Hold an extraction permit; dependency overload halves an automatic limit."""
         async with self._limiter.slot():
             try:

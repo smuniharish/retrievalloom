@@ -119,7 +119,7 @@ class Services:
                 finally:
                     await connection.close()
                 return
-            except (OSError, asyncpg.PostgresError, TimeoutError):
+            except (OSError, asyncpg.PostgresError):
                 if time.monotonic() > deadline:
                     raise
                 await asyncio.sleep(0.5)

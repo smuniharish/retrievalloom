@@ -32,7 +32,7 @@ from retrievalloom.lifecycle.units import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 
     from retrievalloom.config import LifecycleConfig
     from retrievalloom.domain.base import Clock
@@ -138,7 +138,7 @@ class ReaderTracker:
             self._idle.pop(generation_id, asyncio.Event()).set()
 
     @asynccontextmanager
-    async def reading(self, generation_id: str) -> AsyncIterator[bool]:
+    async def reading(self, generation_id: str) -> AsyncGenerator[bool, None]:
         """Context form of acquire/release; yields whether the generation was acquired."""
         acquired = self.try_acquire(generation_id)
         try:

@@ -35,11 +35,12 @@ import math
 from collections.abc import Sequence
 
 from retrievalloom import (
-    IngestionRequest,
-    RetrievalRequest,
     Components,
     DocumentInput,
+    EngineSetup,
+    IngestionRequest,
     RetrievalEngine,
+    RetrievalRequest,
     Scope,
     TextRepresentation,
 )
@@ -95,7 +96,9 @@ class HashEmbedding(EmbeddingModelABC):
 
 async def main() -> None:
     scope = Scope(tenant_id="acme")
-    async with RetrievalEngine(components=Components(embedding=HashEmbedding())) as engine:
+    async with RetrievalEngine(
+        EngineSetup(components=Components(embedding=HashEmbedding()))
+    ) as engine:
         await engine.ingest(
             IngestionRequest(
                 documents=[

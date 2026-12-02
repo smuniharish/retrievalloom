@@ -15,7 +15,7 @@ from retrievalloom._logging import get_logger
 from retrievalloom.domain.base import FrozenModel
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator
 
     from resourcera import ResourceManager, WorkloadRequirements
 
@@ -191,7 +191,7 @@ class AdaptiveLimiter:
         self._wake()
 
     @contextlib.asynccontextmanager
-    async def slot(self) -> AsyncIterator[None]:
+    async def slot(self) -> AsyncGenerator[None, None]:
         """Hold one permit for the block."""
         await self.acquire()
         try:

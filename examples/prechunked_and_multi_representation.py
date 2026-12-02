@@ -27,6 +27,7 @@ from retrievalloom import (
     ChunksRepresentation,
     DocumentInput,
     EngineConfig,
+    EngineSetup,
     IngestionRequest,
     LifecycleConfig,
     RetrievalConfig,
@@ -87,7 +88,9 @@ async def main() -> None:
         channels=ChannelsConfig(structure=StructureChannelConfig(enabled=True))
     )
     engine = create_retrieval_engine(
-        EngineConfig(retrieval=retrieval, lifecycle=LifecycleConfig(background=False))
+        EngineSetup(
+            config=EngineConfig(retrieval=retrieval, lifecycle=LifecycleConfig(background=False))
+        )
     )
     async with engine:
         await engine.ingest(IngestionRequest(documents=[manual], scope=scope))

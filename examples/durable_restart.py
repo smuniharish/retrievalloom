@@ -30,6 +30,7 @@ from retrievalloom import (
     DocumentInput,
     EngineConfig,
     EngineResources,
+    EngineSetup,
     IngestionRequest,
     LifecycleConfig,
     RerankingConfig,
@@ -67,16 +68,18 @@ async def main() -> None:
             sparse_index=BgeM3SparseIndex(f"{models}/bge-m3", url=url, collection_prefix=prefix),
         )
         return create_retrieval_engine(
-            EngineConfig(
-                retrieval=RetrievalConfig(
-                    reranking=RerankingConfig(enabled=False),
-                    request_timeout=300.0,
-                    method_timeout=240.0,
+            EngineSetup(
+                config=EngineConfig(
+                    retrieval=RetrievalConfig(
+                        reranking=RerankingConfig(enabled=False),
+                        request_timeout=300.0,
+                        method_timeout=240.0,
+                    ),
+                    lifecycle=LifecycleConfig(background=False),
                 ),
-                lifecycle=LifecycleConfig(background=False),
-            ),
-            components=components,
-            resources=EngineResources(data_dir=data_dir),
+                components=components,
+                resources=EngineResources(data_dir=data_dir),
+            )
         )
 
     try:

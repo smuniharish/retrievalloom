@@ -50,7 +50,7 @@ every answer must cite its source.
 
 ## Highlights
 
-- **Useful with zero setup.** `RetrievalEngine()` runs in memory with keyword,
+- **Useful with zero setup.** `RetrievalEngine(EngineSetup())` runs in memory with keyword,
   fuzzy and BM25 search. No model download, server or network access.
 - **Add what you need.** Plug in an embedding model for semantic search, a
   reranker for precision at the top, or an NLI model that flags passages which
@@ -99,10 +99,11 @@ Index three documents in memory and search them. No model or server is needed:
 import asyncio
 
 from retrievalloom import (
-    IngestionRequest,
-    RetrievalRequest,
     DocumentInput,
+    EngineSetup,
+    IngestionRequest,
     RetrievalEngine,
+    RetrievalRequest,
     Scope,
     SourceDescriptor,
     TextRepresentation,
@@ -125,7 +126,7 @@ async def main() -> None:
         )
         for key, text in TEXTS.items()
     ]
-    async with RetrievalEngine() as engine:
+    async with RetrievalEngine(EngineSetup()) as engine:
         report = await engine.ingest(IngestionRequest(documents=documents, scope=scope))
         print("ingested:", [item.outcome.value for item in report.documents])
 
@@ -168,7 +169,7 @@ hand the blocking model call to the worker pool the engine gives you
 ```python
 from collections.abc import Callable, Sequence
 
-from retrievalloom import Components, RetrievalEngine
+from retrievalloom import Components, EngineSetup, RetrievalEngine
 from retrievalloom.contracts.component import ComponentContext, ComponentInfo, make_info
 from retrievalloom.contracts.models import EmbeddingModelABC
 from retrievalloom.runtime.offloader import WorkloadKind
@@ -205,7 +206,9 @@ class MyEmbedding(EmbeddingModelABC):
         return vector
 
 
-engine = RetrievalEngine(components=Components(embedding=MyEmbedding(model.encode, 1024)))
+engine = RetrievalEngine(
+    EngineSetup(components=Components(embedding=MyEmbedding(model.encode, 1024)))
+)
 ```
 
 With an embedding model configured, every search also runs a vector (dense)
@@ -220,7 +223,7 @@ By default everything lives in memory. Pass durable stores to keep your data
 across restarts:
 
 ```python
-from retrievalloom import Components, RetrievalEngine
+from retrievalloom import Components, EngineSetup, RetrievalEngine
 from retrievalloom.index.vector import QdrantVectorStore
 from retrievalloom.storage.sqlite import SQLiteMetadataStore
 
@@ -229,7 +232,7 @@ components = Components(
     metadata_store=SQLiteMetadataStore("var/metadata.db"),
     vector_store=QdrantVectorStore(url="http://localhost:6333"),
 )
-engine = RetrievalEngine(components=components)
+engine = RetrievalEngine(EngineSetup(components=components))
 ```
 
 To run engines on several hosts, use `PostgresMetadataStore` (`postgres` extra)

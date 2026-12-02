@@ -46,6 +46,7 @@ from retrievalloom import (
     Components,
     DocumentInput,
     EngineConfig,
+    EngineSetup,
     IngestionRequest,
     LifecycleConfig,
     RetrievalEngine,
@@ -225,11 +226,13 @@ async def run(
     warm = texts[:warmup]
     cache = _SwitchableCache(max_entries=queries * 2)
     engine = create_retrieval_engine(
-        EngineConfig(
-            lifecycle=LifecycleConfig(background=False),
-            offloader=OffloaderConfig(max_cpu_jobs=max_cpu_jobs),
-        ),
-        components=Components(cache=cache),
+        EngineSetup(
+            config=EngineConfig(
+                lifecycle=LifecycleConfig(background=False),
+                offloader=OffloaderConfig(max_cpu_jobs=max_cpu_jobs),
+            ),
+            components=Components(cache=cache),
+        )
     )
     async with engine:
         ingest_seconds = await _ingest(engine, inputs, batch)

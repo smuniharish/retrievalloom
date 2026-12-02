@@ -19,6 +19,7 @@ Turn them on in `RetrievalConfig.channels`:
 from retrievalloom import (
     ChannelsConfig,
     EngineConfig,
+    EngineSetup,
     GraphChannelConfig,
     RetrievalConfig,
     RetrievalEngine,
@@ -33,7 +34,7 @@ config = EngineConfig(
         )
     )
 )
-engine = RetrievalEngine(config)
+engine = RetrievalEngine(EngineSetup(config=config))
 ```
 
 The extras are imported only when a channel is enabled and you did not pass

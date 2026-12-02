@@ -39,6 +39,7 @@ from retrievalloom import (
     Components,
     DocumentInput,
     EngineConfig,
+    EngineSetup,
     Eq,
     IngestionRequest,
     LifecycleConfig,
@@ -86,11 +87,13 @@ async def main() -> None:
         cache=cache,
     )
     engine = create_retrieval_engine(
-        EngineConfig(
-            retrieval=RetrievalConfig(request_timeout=300.0, method_timeout=240.0),
-            lifecycle=LifecycleConfig(background=False),
-        ),
-        components=components,
+        EngineSetup(
+            config=EngineConfig(
+                retrieval=RetrievalConfig(request_timeout=300.0, method_timeout=240.0),
+                lifecycle=LifecycleConfig(background=False),
+            ),
+            components=components,
+        )
     )
     try:
         async with engine:

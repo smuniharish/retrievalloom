@@ -70,14 +70,15 @@ Implement `AccessPolicyABC` to enforce your own rules:
 import asyncio
 
 from retrievalloom import (
-    DeleteRequest,
-    IngestionRequest,
-    RetrievalRequest,
     AccessDeniedError,
     Components,
+    DeleteRequest,
     DocumentInput,
+    EngineSetup,
     Eq,
+    IngestionRequest,
     RetrievalEngine,
+    RetrievalRequest,
     Scope,
     TextRepresentation,
 )
@@ -112,7 +113,9 @@ class TeamPolicy(AccessPolicyABC):
 
 async def main() -> None:
     scope = Scope(tenant_id="acme")
-    async with RetrievalEngine(components=Components(access_policy=TeamPolicy())) as engine:
+    async with RetrievalEngine(
+        EngineSetup(components=Components(access_policy=TeamPolicy()))
+    ) as engine:
         await engine.ingest(
             IngestionRequest(
                 documents=[

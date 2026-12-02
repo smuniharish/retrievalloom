@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, TypeAdapter, field_validator, model_validator
+from pydantic import ValidationError as PydanticValidationError
 
 from retrievalloom.contracts.indexes import GraphDirection, NavigationDirection
 from retrievalloom.domain.base import FrozenModel, Identifier
@@ -606,3 +607,47 @@ class EngineResources:
     executor: Executor | None = None
     data_dir: Path | None = None
     metrics: Any = None
+
+
+_IDENTIFIER: TypeAdapter[str] = TypeAdapter(Identifier, config=ConfigDict(strict=True))
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EngineSetup:
+    """Everything needed to construct an engine, as one immutable object.
+
+    Attributes:
+        config: Engine behaviour configuration.
+        components: Pluggable component implementations (application-owned when supplied).
+        resources: Application-owned infrastructure the engine uses but never closes.
+        engine_id: Identifier used in logs, leases and instance registration; a random
+            id is generated when ``None``.
+
+    Raises:
+        TypeError: A field has the wrong type.
+        ValueError: ``engine_id`` is not a valid identifier.
+    """
+
+    config: EngineConfig = field(default_factory=EngineConfig)
+    components: Components = field(default_factory=Components)
+    resources: EngineResources = field(default_factory=EngineResources)
+    engine_id: str | None = None
+
+    def __post_init__(self) -> None:
+        for name, expected in (
+            ("config", EngineConfig),
+            ("components", Components),
+            ("resources", EngineResources),
+        ):
+            value = getattr(self, name)
+            if not isinstance(value, expected):
+                raise TypeError(
+                    f"EngineSetup.{name} must be {expected.__name__}, got {type(value).__name__}"
+                )
+        if self.engine_id is not None:
+            try:
+                _IDENTIFIER.validate_python(self.engine_id)
+            except PydanticValidationError as exc:
+                raise ValueError(
+                    f"invalid EngineSetup.engine_id: {exc.errors()[0]['msg']}"
+                ) from None

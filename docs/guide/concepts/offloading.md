@@ -63,14 +63,16 @@ when custom components use CPU-heavy code or when a model backend should not
 run multiple calls concurrently:
 
 ```python
-from retrievalloom import EngineConfig, create_retrieval_engine
+from retrievalloom import EngineConfig, EngineSetup, create_retrieval_engine
 from retrievalloom.runtime.offloader import OffloaderConfig, WorkloadKind
 
 engine = create_retrieval_engine(
-    EngineConfig(
-        offloader=OffloaderConfig(
-            max_cpu_jobs=2,
-            workload_limits={WorkloadKind.EMBEDDING: 1},
+    EngineSetup(
+        config=EngineConfig(
+            offloader=OffloaderConfig(
+                max_cpu_jobs=2,
+                workload_limits={WorkloadKind.EMBEDDING: 1},
+            )
         )
     )
 )

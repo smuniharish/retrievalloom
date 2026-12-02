@@ -7,8 +7,9 @@ pydantic models that reject unknown fields: build them once and pass them to
 
 ```python
 from retrievalloom import (
-    EngineConfig,
     ChannelsConfig,
+    EngineConfig,
+    EngineSetup,
     FusionConfig,
     IndexChannelConfig,
     IngestionConfig,
@@ -19,17 +20,21 @@ from retrievalloom import (
 )
 
 engine = create_retrieval_engine(
-    EngineConfig(
-        ingestion=IngestionConfig(index_wait="all"),
-        retrieval=RetrievalConfig(
-            default_top_k=5,
-            request_timeout=10.0,
-            channels=ChannelsConfig(
-                index=IndexChannelConfig(sparse=MethodConfig(candidate_k=100, weight=2.0))
+    EngineSetup(
+        config=EngineConfig(
+            ingestion=IngestionConfig(index_wait="all"),
+            retrieval=RetrievalConfig(
+                default_top_k=5,
+                request_timeout=10.0,
+                channels=ChannelsConfig(
+                    index=IndexChannelConfig(sparse=MethodConfig(candidate_k=100, weight=2.0))
+                ),
+                method_fusion=FusionConfig(method="weighted_rrf"),
+                tenant_policies={
+                    "free-tier": TenantPolicy(max_concurrent_requests=2, max_top_k=20)
+                },
             ),
-            method_fusion=FusionConfig(method="weighted_rrf"),
-            tenant_policies={"free-tier": TenantPolicy(max_concurrent_requests=2, max_top_k=20)},
-        ),
+        )
     )
 )
 ```

@@ -49,6 +49,7 @@ from packaging.utils import canonicalize_name
 from retrievalloom import (
     DeleteRequest,
     EngineConfig,
+    EngineSetup,
     IngestionRequest,
     PurgeRequest,
     RetrievalRequest,
@@ -244,9 +245,11 @@ async def check_engine() -> None:
         )
 
     engine = create_retrieval_engine(
-        EngineConfig(
-            retrieval=RetrievalConfig(reranking=RerankingConfig(enabled=False)),
-            lifecycle=LifecycleConfig(background=False),
+        EngineSetup(
+            config=EngineConfig(
+                retrieval=RetrievalConfig(reranking=RerankingConfig(enabled=False)),
+                lifecycle=LifecycleConfig(background=False),
+            )
         )
     )
     async with engine:

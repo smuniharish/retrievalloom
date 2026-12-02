@@ -79,14 +79,16 @@ closes it.
 import asyncio
 
 from resourcera import ResourceManager
-from retrievalloom import EngineResources, RetrievalEngine
+from retrievalloom import EngineResources, EngineSetup, RetrievalEngine
 
 
 async def main() -> None:
     manager = ResourceManager()
     await manager.start()
     try:
-        async with RetrievalEngine(resources=EngineResources(resource_manager=manager)) as engine:
+        async with RetrievalEngine(
+            EngineSetup(resources=EngineResources(resource_manager=manager))
+        ) as engine:
             print((await engine.health()).status)
     finally:
         await manager.close()

@@ -15,20 +15,22 @@ database and service locations, and use the same embedding model identity and
 dimensions in every process:
 
 ```python
-from retrievalloom import Components, RetrievalEngine
+from retrievalloom import Components, EngineSetup, RetrievalEngine
 from retrievalloom.index.vector import QdrantVectorStore
 from retrievalloom.storage.sqlite import SQLiteMetadataStore
 
 
 def make_engine(embedding) -> RetrievalEngine:
     return RetrievalEngine(
-        components=Components(
-            metadata_store=SQLiteMetadataStore("shared/metadata.db"),
-            embedding=embedding,
-            vector_store=QdrantVectorStore(
-                url="http://localhost:6333",
-                collection_prefix="docs",
-            ),
+        EngineSetup(
+            components=Components(
+                metadata_store=SQLiteMetadataStore("shared/metadata.db"),
+                embedding=embedding,
+                vector_store=QdrantVectorStore(
+                    url="http://localhost:6333",
+                    collection_prefix="docs",
+                ),
+            )
         )
     )
 ```

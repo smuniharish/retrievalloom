@@ -33,6 +33,7 @@ from retrievalloom import (
     Components,
     DocumentInput,
     EngineConfig,
+    EngineSetup,
     IngestionRequest,
     LifecycleConfig,
     RebuildRequest,
@@ -69,18 +70,20 @@ async def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         audit = JsonlProvenanceRecorder(Path(tmp) / "audit.jsonl")
         engine = create_retrieval_engine(
-            EngineConfig(
-                retrieval=RetrievalConfig(
-                    reranking=RerankingConfig(enabled=False),
-                    tenant_policies={"globex": TenantPolicy(max_ingest_batch=2, max_top_k=3)},
+            EngineSetup(
+                config=EngineConfig(
+                    retrieval=RetrievalConfig(
+                        reranking=RerankingConfig(enabled=False),
+                        tenant_policies={"globex": TenantPolicy(max_ingest_batch=2, max_top_k=3)},
+                    ),
+                    lifecycle=LifecycleConfig(background=False),
                 ),
-                lifecycle=LifecycleConfig(background=False),
-            ),
-            components=Components(
-                access_policy=TenantRoleAccessPolicy(),
-                provenance_recorder=audit,
-                tokenizer=StemmingTokenizer(),
-            ),
+                components=Components(
+                    access_policy=TenantRoleAccessPolicy(),
+                    provenance_recorder=audit,
+                    tokenizer=StemmingTokenizer(),
+                ),
+            )
         )
         async with engine:
             for tenant, collections in data.items():

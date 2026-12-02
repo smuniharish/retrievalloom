@@ -59,16 +59,17 @@ Copy this checklist and keep it current:
 
    ```python
    from retrievalloom import (
+       DocumentInput,
+       EngineSetup,
        IngestionRequest,
        RetrievalRequest,
-       DocumentInput,
        Scope,
        SourceDescriptor,
        TextRepresentation,
    )
    from retrievalloom import create_retrieval_engine
 
-   engine = create_retrieval_engine()  # in memory: keyword, fuzzy, sparse
+   engine = create_retrieval_engine(EngineSetup())  # in memory: keyword, fuzzy, sparse
    async with engine:
        scope = Scope(tenant_id="acme")
        await engine.ingest(
@@ -132,10 +133,11 @@ Copy this checklist and keep it current:
 
 ## Gotchas
 
-- `RetrievalEngine(config, components, resources)` takes one `EngineConfig`
-  as `config` and has no `ingestion=`, `retrieval=`, or `lifecycle=`
-  keyword. Put them in `EngineConfig(...)`, or pass them to
-  `create_retrieval_engine(...)`.
+- `RetrievalEngine(setup)` and `create_retrieval_engine(setup)` take exactly
+  one `EngineSetup(config=..., components=..., resources=..., engine_id=...)`.
+  There are no `ingestion=`, `retrieval=`, `lifecycle=` or `components=`
+  keywords on either; put settings in `EngineConfig(...)` and pass that as
+  `EngineSetup.config`.
 - Configuration models are frozen and reject unknown fields. Build them once.
 - The keyword method matches only terms listed under the `keywords` metadata
   field. Without them it returns nothing, which is expected.

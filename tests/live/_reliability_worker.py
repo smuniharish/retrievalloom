@@ -25,6 +25,7 @@ from retrievalloom import (
     Components,
     DeleteRequest,
     EngineConfig,
+    EngineSetup,
     IngestionRequest,
     LifecycleConfig,
     PurgeRequest,
@@ -46,16 +47,18 @@ def engine_for(job: dict[str, Any], *, background: bool) -> RetrievalEngine:
     """Engine of this process on the shared schema (versions and events are kept)."""
     store = PostgresMetadataStore(job["dsn"], schema=job["schema"])
     return create_retrieval_engine(
-        EngineConfig(
-            lifecycle=LifecycleConfig(
-                background=background,
-                poll_interval=0.2,
-                max_versions=None,
-                purge_after=None,
-                event_retention=None,
-            )
-        ),
-        components=Components(metadata_store=store, embedding=HashEmbedding()),
+        EngineSetup(
+            config=EngineConfig(
+                lifecycle=LifecycleConfig(
+                    background=background,
+                    poll_interval=0.2,
+                    max_versions=None,
+                    purge_after=None,
+                    event_retention=None,
+                )
+            ),
+            components=Components(metadata_store=store, embedding=HashEmbedding()),
+        )
     )
 
 

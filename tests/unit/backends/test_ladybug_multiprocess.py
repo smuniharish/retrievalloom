@@ -14,6 +14,7 @@ from retrievalloom import (
     DocumentInput,
     EngineConfig,
     EngineResources,
+    EngineSetup,
     GraphChannelConfig,
     GraphEntityInput,
     GraphRelationshipInput,
@@ -58,13 +59,15 @@ DOCUMENT = DocumentInput(
 
 def engine(data_dir: Path) -> RetrievalEngine:
     return create_retrieval_engine(
-        EngineConfig(
-            retrieval=RetrievalConfig(
-                channels=ChannelsConfig(graph=GraphChannelConfig(enabled=True))
+        EngineSetup(
+            config=EngineConfig(
+                retrieval=RetrievalConfig(
+                    channels=ChannelsConfig(graph=GraphChannelConfig(enabled=True))
+                ),
+                lifecycle=LifecycleConfig(background=False),
             ),
-            lifecycle=LifecycleConfig(background=False),
-        ),
-        resources=EngineResources(data_dir=data_dir),
+            resources=EngineResources(data_dir=data_dir),
+        )
     )
 
 

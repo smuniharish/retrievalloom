@@ -13,9 +13,11 @@ your calls.
 | Foreground | `LifecycleConfig(background=False)` | During `ingest`, `delete`, `purge`, `wait_for`, and `run_lifecycle_once` only | Tests, scripts, serverless, and apps that schedule work themselves |
 
 ```python
-from retrievalloom import EngineConfig, LifecycleConfig, create_retrieval_engine
+from retrievalloom import EngineConfig, EngineSetup, LifecycleConfig, create_retrieval_engine
 
-engine = create_retrieval_engine(EngineConfig(lifecycle=LifecycleConfig(background=False)))
+engine = create_retrieval_engine(
+    EngineSetup(config=EngineConfig(lifecycle=LifecycleConfig(background=False)))
+)
 ```
 
 With `IngestionConfig(index_wait="all")`, the default, `ingest` and `delete`
@@ -40,8 +42,10 @@ The keyword, fuzzy, and sparse indexes live in memory. After a restart with a
 
 ```python
 engine = create_retrieval_engine(
-    EngineConfig(lifecycle=LifecycleConfig(wait_for_rebuild=True, rebuild_timeout=120)),
-    resources=EngineResources(data_dir=Path("var/rl")),
+    EngineSetup(
+        config=EngineConfig(lifecycle=LifecycleConfig(wait_for_rebuild=True, rebuild_timeout=120)),
+        resources=EngineResources(data_dir=Path("var/rl")),
+    )
 )
 ```
 

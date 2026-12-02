@@ -13,6 +13,7 @@ from retrievalloom import (
     EngineConfig,
     EngineLimits,
     EngineResources,
+    EngineSetup,
     IngestionConfig,
     LifecycleConfig,
     RetrievalConfig,
@@ -53,14 +54,16 @@ def build_engine(
 ) -> RetrievalEngine:
     """Deterministic engine on the shared resource manager."""
     return create_retrieval_engine(
-        EngineConfig(
-            retrieval=retrieval or RetrievalConfig(),
-            lifecycle=lifecycle or LifecycleConfig(background=False),
-            ingestion=ingestion or IngestionConfig(),
-            limits=limits or EngineLimits(),
-        ),
-        components=components,
-        resources=EngineResources(resource_manager=shared_manager(), **resources),
+        EngineSetup(
+            config=EngineConfig(
+                retrieval=retrieval or RetrievalConfig(),
+                lifecycle=lifecycle or LifecycleConfig(background=False),
+                ingestion=ingestion or IngestionConfig(),
+                limits=limits or EngineLimits(),
+            ),
+            components=components or Components(),
+            resources=EngineResources(resource_manager=shared_manager(), **resources),
+        )
     )
 
 

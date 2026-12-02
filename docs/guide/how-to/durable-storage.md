@@ -11,9 +11,9 @@ their persistent data in one location:
 ```python
 from pathlib import Path
 
-from retrievalloom import EngineResources, RetrievalEngine
+from retrievalloom import EngineResources, EngineSetup, RetrievalEngine
 
-engine = RetrievalEngine(resources=EngineResources(data_dir=Path("var/retrievalloom")))
+engine = RetrievalEngine(EngineSetup(resources=EngineResources(data_dir=Path("var/retrievalloom"))))
 ```
 
 | Component | Default location | Created when |
@@ -90,7 +90,7 @@ Configure every engine with the same database and schema:
 ```python
 import os
 
-from retrievalloom import Components, PostgresMetadataStore, RetrievalEngine
+from retrievalloom import Components, EngineSetup, PostgresMetadataStore, RetrievalEngine
 from retrievalloom.index.vector import QdrantVectorStore
 
 metadata_store = PostgresMetadataStore(
@@ -104,7 +104,7 @@ components = Components(
     vector_store=QdrantVectorStore(url="http://localhost:6333"),
 )
 
-async with RetrievalEngine(components=components) as engine:
+async with RetrievalEngine(EngineSetup(components=components)) as engine:
     ...
 await metadata_store.close()
 ```

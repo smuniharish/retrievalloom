@@ -62,9 +62,9 @@ control. To enforce rules, pass an `AccessPolicyABC` and a `principal` on
 every call:
 
 ```python
-from retrievalloom import RetrievalRequest, Components, create_retrieval_engine
+from retrievalloom import Components, EngineSetup, RetrievalRequest, create_retrieval_engine
 
-engine = create_retrieval_engine(components=Components(access_policy=TeamPolicy()))
+engine = create_retrieval_engine(EngineSetup(components=Components(access_policy=TeamPolicy())))
 result = await engine.retrieve(
     RetrievalRequest(query="setup guide", scope=scope, principal=user.id)
 )

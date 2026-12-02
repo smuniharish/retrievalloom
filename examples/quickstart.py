@@ -16,6 +16,7 @@ from _shared import methods, quiet_logs
 from retrievalloom import (
     DocumentInput,
     EngineConfig,
+    EngineSetup,
     Eq,
     IngestionRequest,
     LifecycleConfig,
@@ -51,7 +52,7 @@ async def main() -> None:
 
     # background=False: no scheduler task; ingest indexes in the foreground (index_wait=all).
     async with create_retrieval_engine(
-        EngineConfig(lifecycle=LifecycleConfig(background=False))
+        EngineSetup(config=EngineConfig(lifecycle=LifecycleConfig(background=False)))
     ) as engine:
         report = await engine.ingest(IngestionRequest(documents=documents, scope=scope))
         outcomes = {outcome.value: count for outcome, count in report.outcomes.items()}

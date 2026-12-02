@@ -46,6 +46,7 @@ from retrievalloom import (
     DeleteRequest,
     DocumentInput,
     EngineConfig,
+    EngineSetup,
     Eq,
     FilterExpression,
     IngestionRequest,
@@ -90,13 +91,15 @@ class RetrieveBody(BaseModel):
 
 def default_engine() -> RetrievalEngine:
     return create_retrieval_engine(
-        EngineConfig(
-            retrieval=RetrievalConfig(reranking=RerankingConfig(enabled=False)),
-            lifecycle=LifecycleConfig(background=True),
-        ),
-        components=Components(
-            tokenizer=StemmingTokenizer(), access_policy=TenantRoleAccessPolicy()
-        ),
+        EngineSetup(
+            config=EngineConfig(
+                retrieval=RetrievalConfig(reranking=RerankingConfig(enabled=False)),
+                lifecycle=LifecycleConfig(background=True),
+            ),
+            components=Components(
+                tokenizer=StemmingTokenizer(), access_policy=TenantRoleAccessPolicy()
+            ),
+        )
     )
 
 

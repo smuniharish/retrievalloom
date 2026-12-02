@@ -42,6 +42,7 @@ from benchmark import SCOPE, corpus
 from retrievalloom import (
     Components,
     EngineConfig,
+    EngineSetup,
     IngestionRequest,
     LifecycleConfig,
     RetrievalRequest,
@@ -100,8 +101,10 @@ async def build(db: Path, documents: int, batch: int) -> dict[str, float]:
     """Ingest the synthetic corpus into ``db``."""
     inputs, _ = corpus(documents, 0)
     engine = create_retrieval_engine(
-        EngineConfig(lifecycle=LifecycleConfig(background=False)),
-        components=Components(metadata_store=SQLiteMetadataStore(db)),
+        EngineSetup(
+            config=EngineConfig(lifecycle=LifecycleConfig(background=False)),
+            components=Components(metadata_store=SQLiteMetadataStore(db)),
+        )
     )
     started = time.perf_counter()
     async with engine:
@@ -119,8 +122,10 @@ async def restart(db: Path, documents: int) -> dict[str, float]:
     gc.collect()
     before, _ = memory_mb()
     engine = create_retrieval_engine(
-        EngineConfig(lifecycle=LifecycleConfig(background=False)),
-        components=Components(metadata_store=SQLiteMetadataStore(db)),
+        EngineSetup(
+            config=EngineConfig(lifecycle=LifecycleConfig(background=False)),
+            components=Components(metadata_store=SQLiteMetadataStore(db)),
+        )
     )
     started = time.perf_counter()
     async with engine:

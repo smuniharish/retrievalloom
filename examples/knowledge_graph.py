@@ -27,6 +27,7 @@ from retrievalloom import (
     Components,
     DocumentInput,
     EngineConfig,
+    EngineSetup,
     GraphChannelConfig,
     GraphDirection,
     IngestionRequest,
@@ -79,25 +80,27 @@ async def main() -> None:
         )
     print(f"graph store: {'neo4j' if store else 'ladybug (embedded)'}")
     engine = create_retrieval_engine(
-        EngineConfig(
-            retrieval=RetrievalConfig(
-                channels=ChannelsConfig(
-                    graph=GraphChannelConfig(
-                        # Who operates X follows OPERATES edges backwards, so walk both ways.
-                        enabled=True,
-                        depth=2,
-                        direction=GraphDirection.BOTH,
-                    )
+        EngineSetup(
+            config=EngineConfig(
+                retrieval=RetrievalConfig(
+                    channels=ChannelsConfig(
+                        graph=GraphChannelConfig(
+                            # Who operates X follows OPERATES edges backwards, so walk both ways.
+                            enabled=True,
+                            depth=2,
+                            direction=GraphDirection.BOTH,
+                        )
+                    ),
+                    reranking=RerankingConfig(enabled=False),
                 ),
-                reranking=RerankingConfig(enabled=False),
+                lifecycle=LifecycleConfig(background=False),
             ),
-            lifecycle=LifecycleConfig(background=False),
-        ),
-        components=Components(
-            graph_extractor=CapitalizedEntityExtractor(entity_types=TYPES),
-            graph_normalizer=AliasGraphNormalizer(ALIASES, entity_types=TYPES),
-            graph_store=store,
-        ),
+            components=Components(
+                graph_extractor=CapitalizedEntityExtractor(entity_types=TYPES),
+                graph_normalizer=AliasGraphNormalizer(ALIASES, entity_types=TYPES),
+                graph_store=store,
+            ),
+        )
     )
     try:
         async with engine:

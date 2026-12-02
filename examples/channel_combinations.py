@@ -49,6 +49,7 @@ from retrievalloom import (
     DocumentInput,
     EngineConfig,
     EngineResources,
+    EngineSetup,
     GraphChannelConfig,
     GraphDirection,
     IndexChannelConfig,
@@ -120,15 +121,17 @@ def engine_for(
 ) -> AbstractAsyncContextManager[RetrievalEngine]:
     """An engine on ``data_dir`` with exactly ``channels`` enabled."""
     return create_retrieval_engine(
-        EngineConfig(
-            retrieval=RetrievalConfig(
-                channels=channels_config(*channels),
-                reranking=RerankingConfig(enabled=False),
+        EngineSetup(
+            config=EngineConfig(
+                retrieval=RetrievalConfig(
+                    channels=channels_config(*channels),
+                    reranking=RerankingConfig(enabled=False),
+                ),
+                lifecycle=lifecycle or LifecycleConfig(background=False),
             ),
-            lifecycle=lifecycle or LifecycleConfig(background=False),
-        ),
-        components=Components(graph_extractor=CapitalizedEntityExtractor()),
-        resources=EngineResources(data_dir=data_dir),
+            components=Components(graph_extractor=CapitalizedEntityExtractor()),
+            resources=EngineResources(data_dir=data_dir),
+        )
     )
 
 

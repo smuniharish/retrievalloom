@@ -57,14 +57,16 @@ engine tokenizer, including the stemming tokenizer the other examples use.
 
 ```python
 from adapters import BgeM3Embedding, PgVectorStore, TenantRoleAccessPolicy
-from retrievalloom import Components, create_retrieval_engine
+from retrievalloom import Components, EngineSetup, create_retrieval_engine
 
 engine = create_retrieval_engine(
-    components=Components(
-        embedding=BgeM3Embedding("models/bge-m3"),
-        vector_store=PgVectorStore("postgresql://rl:rl@localhost:55433/rl"),
-        access_policy=TenantRoleAccessPolicy(),
-    ),
+    EngineSetup(
+        components=Components(
+            embedding=BgeM3Embedding("models/bge-m3"),
+            vector_store=PgVectorStore("postgresql://rl:rl@localhost:55433/rl"),
+            access_policy=TenantRoleAccessPolicy(),
+        )
+    )
 )
 ```
 

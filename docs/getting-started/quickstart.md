@@ -7,10 +7,11 @@ keeps everything in memory and needs only the base install.
 import asyncio
 
 from retrievalloom import (
-    IngestionRequest,
-    RetrievalRequest,
     DocumentInput,
+    EngineSetup,
+    IngestionRequest,
     RetrievalEngine,
+    RetrievalRequest,
     Scope,
     SourceDescriptor,
     TextRepresentation,
@@ -33,7 +34,7 @@ async def main() -> None:
         )
         for key, text in TEXTS.items()
     ]
-    async with RetrievalEngine() as engine:
+    async with RetrievalEngine(EngineSetup()) as engine:
         report = await engine.ingest(IngestionRequest(documents=documents, scope=scope))
         print("ingested:", [item.outcome.value for item in report.documents])
 
@@ -63,7 +64,7 @@ asyncio v1 0.0164 ['index.fuzzy', 'index.sparse']
 
 ## What happened
 
-1. `RetrievalEngine()` created an engine with the defaults: an in-memory
+1. `RetrievalEngine(EngineSetup())` created an engine with the defaults: an in-memory
    metadata store and keyword, typo-tolerant (fuzzy) and BM25 (sparse) search.
    The `async with` block starts the engine and closes it on exit.
 2. `ingest` validated the documents, stored version 1 of each, and indexed
