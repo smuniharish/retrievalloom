@@ -10,7 +10,7 @@ search still returns what it found and tells you what was skipped.
 
 ![A retrieval request is authorized and planned, searches configured methods, combines and refines candidates, then returns evidence with status and warnings](../../assets/diagrams/retrieval-pipeline.png){ .diagram }
 
-`engine.retrieve(query, scope=...)` runs these stages in order:
+`engine.retrieve(RetrievalRequest(query=..., scope=...))` runs these stages in order:
 
 1. **Authorize and validate.** The access policy authorizes the call and may
    add a mandatory row filter. Request and tenant settings determine the
@@ -18,8 +18,9 @@ search still returns what it found and tells you what was skipped.
 2. **Search.** Enabled methods run concurrently within their method and
    request deadlines. Results are checked against the requested scope and
    effective filters.
-3. **Combine and rank.** Method and channel results are fused, and duplicate
-   candidates are consolidated.
+3. **Combine and rank.** Method and channel results are fused, and repeated
+   references to the same scoped object are deduplicated. Independent documents
+   remain distinct even when their content matches.
 4. **Refine.** Optional reranking and NLI assess the most relevant passages.
 5. **Return evidence.** The engine returns ranked evidence with source
    citations, provenance, status and warnings. A configured recorder receives
@@ -66,7 +67,7 @@ Natural language inference (NLI) checks whether a passage supports or
 contradicts a statement. It is disabled by default. When enabled and a model is
 configured, each of the
 top `nli_k` candidates is judged against the query and against every claim
-passed with `retrieve(..., claims=[...])`. Judgments are stored on candidates
+passed with `RetrievalRequest(..., claims=[...])`. Judgments are stored on candidates
 and summarized per evidence item (`Evidence.nli_summary`).
 
 See [Rerank and verify with NLI](../how-to/rerank-and-nli.md).
@@ -111,7 +112,7 @@ and `embedding_cache_ttl`.
 ## Inspect a result
 
 ```python
-result = await engine.retrieve("rotate api keys", scope=scope, top_k=5)
+result = await engine.retrieve(RetrievalRequest(query="rotate api keys", scope=scope, top_k=5))
 
 print(result.status, result.timings["total"])
 for warning in result.warnings:

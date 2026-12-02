@@ -9,7 +9,7 @@ import pytest
 from retrievalloom.contracts.indexes import IndexCapabilities, WriteReport
 from retrievalloom.errors import GenerationError
 from retrievalloom.evidence.consolidation import HierarchicalConsolidator
-from retrievalloom.evidence.dedup import IdentityAndHashDeduplicator
+from retrievalloom.evidence.dedup import IdentityDeduplicator
 from retrievalloom.evidence.fusion import (
     CombMNZFusion,
     CombSUMFusion,
@@ -244,9 +244,9 @@ class TestCombMNZFusion(SharedResources, FusionContract):
         return score_reference(lists, minmax(lists), mnz=True)
 
 
-class TestIdentityAndHashDeduplicator(SharedResources, DeduplicatorContract):
-    async def make_component(self, tmp_path: Path) -> IdentityAndHashDeduplicator:
-        return IdentityAndHashDeduplicator()
+class TestIdentityDeduplicator(SharedResources, DeduplicatorContract):
+    async def make_component(self, tmp_path: Path) -> IdentityDeduplicator:
+        return IdentityDeduplicator()
 
 
 class TestHierarchicalConsolidator(SharedResources, EvidenceConsolidatorContract):

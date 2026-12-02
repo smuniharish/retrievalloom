@@ -14,6 +14,7 @@ from retrievalloom.contracts.indexes import (
     GenerationalIndexABC,
     GenerationSpec,
     GenerationStats,
+    GraphDirection,
     GraphStoreABC,
     IndexCapabilities,
     IndexItem,
@@ -459,12 +460,30 @@ class GraphStoreContract(ComponentContract):
     async def test_neighborhood(self, component: GraphStoreABC) -> None:
         """Traversal reaches the related entity through the relationship."""
         await self.build(component, SCOPE, "gen_hood")
-        subgraph = await component.neighborhood(SCOPE, "gen_hood", [ENTITY_ASYNC], 1, 10)
+        subgraph = await component.neighborhood(
+            SCOPE, "gen_hood", [ENTITY_ASYNC], 1, 10, GraphDirection.OUTGOING
+        )
         assert [node.object_id for node in subgraph.nodes] == [ENTITY_PY]
         assert subgraph.nodes[0].distance == 1
         assert [node.object_id for node in subgraph.relationships] == [RELATION]
-        isolated = await component.neighborhood(SCOPE, "gen_hood", [ENTITY_RUST], 2, 10)
+        isolated = await component.neighborhood(
+            SCOPE, "gen_hood", [ENTITY_RUST], 2, 10, GraphDirection.BOTH
+        )
         assert isolated.nodes == ()
+
+    async def test_neighborhood_respects_direction(self, component: GraphStoreABC) -> None:
+        """``asyncio -> Python``: only incoming or undirected traversal walks it backwards."""
+        await self.build(component, SCOPE, "gen_dir")
+
+        async def reached(seed: str, direction: GraphDirection) -> list[str]:
+            hood = await component.neighborhood(SCOPE, "gen_dir", [seed], 1, 10, direction)
+            return [node.object_id for node in hood.nodes]
+
+        assert await reached(ENTITY_PY, GraphDirection.OUTGOING) == []
+        assert await reached(ENTITY_PY, GraphDirection.INCOMING) == [ENTITY_ASYNC]
+        assert await reached(ENTITY_PY, GraphDirection.BOTH) == [ENTITY_ASYNC]
+        assert await reached(ENTITY_ASYNC, GraphDirection.INCOMING) == []
+        assert await reached(ENTITY_ASYNC, GraphDirection.BOTH) == [ENTITY_PY]
 
     async def test_remove_and_isolation(self, component: GraphStoreABC) -> None:
         """Removed entities vanish; other scopes never see the graph."""

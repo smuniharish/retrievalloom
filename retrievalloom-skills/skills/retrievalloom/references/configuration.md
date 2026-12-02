@@ -7,6 +7,7 @@ pydantic models that reject unknown fields: build them once and pass them to
 
 ```python
 from retrievalloom import (
+    EngineConfig,
     ChannelsConfig,
     FusionConfig,
     IndexChannelConfig,
@@ -18,16 +19,18 @@ from retrievalloom import (
 )
 
 engine = create_retrieval_engine(
-    ingestion=IngestionConfig(index_wait="all"),
-    retrieval=RetrievalConfig(
-        default_top_k=5,
-        request_timeout=10.0,
-        channels=ChannelsConfig(
-            index=IndexChannelConfig(sparse=MethodConfig(candidate_k=100, weight=2.0))
+    EngineConfig(
+        ingestion=IngestionConfig(index_wait="all"),
+        retrieval=RetrievalConfig(
+            default_top_k=5,
+            request_timeout=10.0,
+            channels=ChannelsConfig(
+                index=IndexChannelConfig(sparse=MethodConfig(candidate_k=100, weight=2.0))
+            ),
+            method_fusion=FusionConfig(method="weighted_rrf"),
+            tenant_policies={"free-tier": TenantPolicy(max_concurrent_requests=2, max_top_k=20)},
         ),
-        method_fusion=FusionConfig(method="weighted_rrf"),
-        tenant_policies={"free-tier": TenantPolicy(max_concurrent_requests=2, max_top_k=20)},
-    ),
+    )
 )
 ```
 
@@ -70,6 +73,12 @@ retrieval = RetrievalConfig(
 - `MethodConfig`: `enabled`, `candidate_k` (50), `weight` (1.0), `on_error`
   (`degrade` or `fail`). `fuzzy` takes `FuzzyConfig` with `score_cutoff` (85),
   `max_ngram` (3), `corpus_vocabulary` (`True`), `min_token_length` (3).
+- `GraphChannelConfig`: `depth` (1; at most `EngineLimits.max_graph_depth`, 4 by default) and `direction`
+  (`GraphDirection.OUTGOING` by default; `INCOMING`, or `BOTH` for undirected
+  traversal). Relationships declared `directed=False` are walkable either way.
+- `StructureChannelConfig`: `expand` (`()`; any of `parent`, `children`,
+  `siblings`, `path`), `expand_seeds` (3) and `max_expanded` (10) add the
+  sections around the best matches, ranked below every direct match.
 - Use other metadata fields or fixed terms for the keyword method with
   `Components(keyword_dictionary=MetadataKeywordDictionary(fields=(...),
   static_entries=[KeywordEntry(canonical=..., aliases=(...))]))` from
@@ -82,8 +91,8 @@ re-ingest. The lifecycle builds the new index from the stored documents. To
 start and await that work explicitly:
 
 ```python
-ref = await engine.backfill(scope=scope, channels=["index"], methods=["dense"])
-result = await engine.wait_for(ref, timeout=600)
+ref = await engine.backfill(BackfillRequest(scope=scope, channels=["index"], methods=["dense"]))
+result = await engine.wait_for(TaskWaitRequest(task=ref, timeout=600))
 assert result.state.value == "succeeded", result.error
 ```
 
@@ -121,8 +130,8 @@ weighted methods.
 
 `TenantPolicy` sets `max_concurrent_requests` (16),
 `max_concurrent_offloaded_jobs` (`None`, falling back to
-`OffloaderConfig.max_concurrent_jobs_per_tenant`, 4; the old name
-`max_concurrent_cpu_jobs` still works with a `DeprecationWarning`), `max_top_k` (100), `max_candidate_k` (500), `max_ingest_batch` (1000),
+`OffloaderConfig.max_concurrent_jobs_per_tenant`, 4), `max_top_k` (100),
+`max_candidate_k` (500), `max_ingest_batch` (1000),
 and `allowed_channels`. Set `RetrievalConfig.default_tenant_policy` and
 per-tenant `tenant_policies={"tenant-id": TenantPolicy(...)}`. A `top_k` or an
 ingest batch above its limit raises `ValidationError`, and `candidate_k` is
@@ -169,12 +178,14 @@ Fields and defaults: `max_candidate_k` 10000, `max_rerank_k` 1000,
 ## Override one request
 
 ```python
-from retrievalloom import RetrievalExecutionConfig
+from retrievalloom import RetrievalRequest, RetrievalExecutionConfig
 
 result = await engine.retrieve(
-    "wpa3 setup",
-    scope=scope,
-    config=RetrievalExecutionConfig(fuzzy=False, dense=True, include_candidates=True),
+    RetrievalRequest(
+        query="wpa3 setup",
+        scope=scope,
+        execution=RetrievalExecutionConfig(fuzzy=False, dense=True, include_candidates=True),
+    )
 )
 ```
 

@@ -14,10 +14,12 @@ from retrievalloom import (
     ConfigurationError,
     GraphChannelConfig,
     IndexChannelConfig,
+    IngestionRequest,
     LifecycleConfig,
     MethodConfig,
     RerankingConfig,
     RetrievalConfig,
+    StatusRequest,
     StructureChannelConfig,
 )
 from retrievalloom.config import FuzzyConfig
@@ -103,11 +105,11 @@ async def test_index_method_subsets(enabled: set[str], tmp_path: Path) -> None:
         retrieval=_index_only(enabled), components=_components(), data_dir=tmp_path
     ) as engine:
         assert set(runtime(engine).units) == {f"index.{m}" for m in enabled}
-        await engine.ingest(scenarios.CORPUS, scope=ACME)
+        await engine.ingest(IngestionRequest(documents=scenarios.CORPUS, scope=ACME))
         result = await scenarios.complete(engine, "Alpha Gamma", ACME)
         methods = {hit.method.method for item in result.evidence for hit in item.provenance.hits}
         assert methods <= enabled
-        status = await engine.status(scope=ACME)
+        status = await engine.status(StatusRequest(scope=ACME))
     assert set(status.coverage) == {f"index.{m}" for m in enabled}
 
 

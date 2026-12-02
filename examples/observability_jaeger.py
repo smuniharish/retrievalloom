@@ -36,10 +36,13 @@ from structlog.typing import EventDict
 
 from retrievalloom import (
     DocumentInput,
+    EngineConfig,
     EngineResources,
+    IngestionRequest,
     LifecycleConfig,
     RerankingConfig,
     RetrievalConfig,
+    RetrievalRequest,
     Scope,
     TextRepresentation,
     create_retrieval_engine,
@@ -95,9 +98,11 @@ async def main() -> None:
         OpenTelemetryObservability(tracer_provider=provider, owns_provider=True),
     )
     engine = create_retrieval_engine(
-        retrieval=RetrievalConfig(reranking=RerankingConfig(enabled=False)),
+        EngineConfig(
+            retrieval=RetrievalConfig(reranking=RerankingConfig(enabled=False)),
+            lifecycle=LifecycleConfig(background=False),
+        ),
         resources=EngineResources(xai_runtime=runtime),
-        lifecycle=LifecycleConfig(background=False),
     )
     request_tag = run_prefix("trace")
     log = structlog.get_logger("support-app")
@@ -114,12 +119,16 @@ async def main() -> None:
                             DocumentInput(_id=key, representations=(TextRepresentation(text=text),))
                             for key, text in ARTICLES.items()
                         ]
-                        report = await engine.ingest(documents, scope=SCOPE)
+                        report = await engine.ingest(
+                            IngestionRequest(documents=documents, scope=SCOPE)
+                        )
                         span.set_attribute("rl.collection", SCOPE.collection)
                         span.set_attribute("rl.documents", len(report.documents))
                     with tracer.start_as_current_span("retrievalloom.retrieve") as span:
                         query = "how do I reset my password"
-                        result = await engine.retrieve(query, scope=SCOPE, top_k=2)
+                        result = await engine.retrieve(
+                            RetrievalRequest(query=query, scope=SCOPE, top_k=2)
+                        )
                         span.set_attribute("rl.query", query)
                         span.set_attribute("rl.request_id", result.request_id)
                         span.set_attribute("rl.status", result.status.value)

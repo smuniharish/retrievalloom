@@ -89,8 +89,8 @@ def test_chunks_are_ordered_and_linked_to_parents() -> None:
         chunks=(
             ChunkInput(local_id="c", text="third", order=3, parent_local_id="a"),
             ChunkInput(local_id="a", text="first", order=1, metadata={"shared": "chunk"}),
-            ChunkInput(text="second", order=2, parent_local_id="missing"),
-            ChunkInput(local_id="self", text="fourth", order=4, parent_local_id="self",
+            ChunkInput(text="second", order=2, parent_local_id="a"),
+            ChunkInput(local_id="last", text="fourth", order=4, parent_local_id="c",
                        span=TextSpan(start=0, end=6)),
         ),
     )  # fmt: skip
@@ -99,8 +99,8 @@ def test_chunks_are_ordered_and_linked_to_parents() -> None:
     assert [obj.payload["ordinal"] for obj in objects] == [0, 1, 2, 3]
     first, second, third, fourth = objects
     assert third.payload["parent_object_id"] == first.object_id
-    assert "parent_object_id" not in second.payload
-    assert "parent_object_id" not in fourth.payload
+    assert second.payload["parent_object_id"] == first.object_id
+    assert fourth.payload["parent_object_id"] == third.object_id
     assert first.metadata["shared"] == "chunk"
     assert second.metadata["shared"] == "rep"
     assert fourth.sources[0].span == TextSpan(start=0, end=6)
@@ -246,13 +246,28 @@ def test_aggregates_merge_live_support_and_orphan_unsupported() -> None:
     assert entity.text == "Python: A language"
     # Names of other documents become aliases; case-insensitive duplicates of the name drop.
     assert entity.payload["aliases"] == ["CPython", "Py"]
-    assert entity.payload["properties"] == {"a": 1, "b": 2}
+    # d1 says a=1, d2 says a="other": no value is invented for the contradicted key.
+    assert entity.payload["properties"] == {"b": 2}
+    assert entity.payload["property_conflicts"] == ["a"]
+    assert entity.payload["property_observations"] == {
+        "a": [
+            {"value": 1, "document_id": "d1", "document_uid": first.document_uid,
+             "document_version": 1},
+            {"value": "other", "document_id": "d2", "document_uid": second.document_uid,
+             "document_version": 1},
+        ],
+        "b": [
+            {"value": 2, "document_id": "d1", "document_uid": first.document_uid,
+             "document_version": 1},
+        ],
+    }  # fmt: skip
     assert [source.document_id for source in entity.sources] == ["d1", "d2"]
     assert [source.representation_id for source in entity.sources] == ["g1", "g2"]
     assert entity.metadata == {"_kind": "graph_entity"}
     relation = aggregates[part_of]
     assert relation.text == "asyncio part_of Python: stdlib"
     assert relation.payload["properties"] == {"since": "3.4"}
+    assert relation.payload["property_conflicts"] == []
     assert relation.payload["relation_type"] == "part_of"
 
     # Deleted documents and superseded versions no longer support aggregates.
@@ -282,3 +297,28 @@ def test_relationship_without_description_has_plain_text() -> None:
     assert aggregate.text == "ghost haunts Python"
     assert aggregate.payload["qualifier"] == "q"
     assert "description" not in aggregate.payload
+
+
+def test_identical_property_observations_agree_and_keep_every_source() -> None:
+    first, second = record("d1"), record("d2", metadata={})
+    same = NormalizedGraph(
+        entities=(
+            NormalizedEntity(
+                canonical_key="python", entity_type="language", name="Python",
+                properties={"b": 2},
+            ),
+        )
+    )  # fmt: skip
+    contributions = [
+        *graph_contributions(first, "g1", same),
+        *graph_contributions(second, "g2", same),
+    ]
+    python = entity_id(SCOPE, "language", "python")
+    documents = {first.document_uid: first, second.document_uid: second}
+    [entity] = recompute_aggregates(SCOPE, [python], contributions, documents, {})
+    assert entity.payload["properties"] == {"b": 2}
+    assert entity.payload["property_conflicts"] == []
+    assert [o["document_id"] for o in entity.payload["property_observations"]["b"]] == [
+        "d1",
+        "d2",
+    ]

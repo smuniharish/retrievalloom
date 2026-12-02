@@ -17,10 +17,10 @@ Use it after a unit failed for some documents, or after enabling a method on
 an existing scope.
 
 ```python
-ref = await engine.backfill(scope=scope)  # every configured unit
-ref = await engine.backfill(scope=scope, channels=["index"], methods=["dense"])
+ref = await engine.backfill(BackfillRequest(scope=scope))  # every configured unit
+ref = await engine.backfill(BackfillRequest(scope=scope, channels=["index"], methods=["dense"]))
 
-result = await engine.wait_for(ref, timeout=300)
+result = await engine.wait_for(TaskWaitRequest(task=ref, timeout=300))
 print(result.state.value, result.attempts, result.error)
 ```
 
@@ -44,8 +44,8 @@ to it in one step. Requests keep reading the old generation until the switch, an
 requests that started before the switch finish on the old one.
 
 ```python
-ref = await engine.rebuild(scope=scope, channel="index", method="dense")
-result = await engine.wait_for(ref, timeout=600)
+ref = await engine.rebuild(RebuildRequest(scope=scope, channel="index", method="dense"))
+result = await engine.wait_for(TaskWaitRequest(task=ref, timeout=600))
 ```
 
 `channel` is `"index"`, `"graph"` or `"structure"`. `method` selects one index
@@ -58,7 +58,7 @@ example after you switch the embedding model.
 
 ## Wait for a task
 
-`wait_for(ref, timeout=None)` returns a `LifecycleTaskResult` when the task is
+`wait_for(TaskWaitRequest(task=ref, timeout=None))` returns a `LifecycleTaskResult` when the task is
 terminal: `succeeded`, `failed` or `cancelled`. A failed task is returned, not
 raised: check `result.state` and `result.error`.
 
@@ -81,10 +81,10 @@ without an embedding model.
 
 ## Watch progress
 
-`engine.status(scope=scope)` returns a `ScopeStatus`:
+`engine.status(StatusRequest(scope=scope))` returns a `ScopeStatus`:
 
 ```python
-status = await engine.status(scope=scope)
+status = await engine.status(StatusRequest(scope=scope))
 print(status.coverage)  # {"index.dense": {"ready": 120, "pending": 3}, ...}
 print(status.generations)  # method, generation id, state, backend id
 print(status.tasks)  # {"succeeded": 2, "queued": 1}

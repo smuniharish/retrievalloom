@@ -35,18 +35,27 @@ from _shared import doc_ids, quiet_logs, require, run_prefix
 from adapters import BgeM3Embedding, PgVectorStore
 
 from retrievalloom import (
+    BackfillRequest,
     Components,
+    DeleteRequest,
     DocumentInput,
+    EngineConfig,
     EngineResources,
     IndexWait,
     IngestionConfig,
+    IngestionRequest,
     LifecycleConfig,
+    PurgeRequest,
+    RebuildRequest,
     RerankingConfig,
     RetrievalConfig,
     RetrievalEngine,
     RetrievalExecutionConfig,
+    RetrievalRequest,
     Scope,
     ScopeStatus,
+    StatusRequest,
+    TaskWaitRequest,
     TextRepresentation,
     create_retrieval_engine,
 )
@@ -91,13 +100,17 @@ def engine_for(
     data_dir: Path, components: Components | None = None, *, index_wait: IndexWait = IndexWait.ALL
 ) -> RetrievalEngine:
     return create_retrieval_engine(
-        retrieval=RetrievalConfig(
-            reranking=RerankingConfig(enabled=False), request_timeout=300.0, method_timeout=240.0
+        EngineConfig(
+            retrieval=RetrievalConfig(
+                reranking=RerankingConfig(enabled=False),
+                request_timeout=300.0,
+                method_timeout=240.0,
+            ),
+            ingestion=IngestionConfig(index_wait=index_wait),
+            lifecycle=LifecycleConfig(background=False),
         ),
-        ingestion=IngestionConfig(index_wait=index_wait),
         components=components,
         resources=EngineResources(data_dir=data_dir),
-        lifecycle=LifecycleConfig(background=False),
     )
 
 
@@ -114,53 +127,73 @@ async def main() -> None:
         print("phase 1: lexical methods only")
         async with engine_for(data_dir) as engine:
             report = await engine.ingest(
-                [runbook(doc_id, text) for doc_id, text in RUNBOOKS.items()], scope=SCOPE
+                IngestionRequest(
+                    documents=[runbook(doc_id, text) for doc_id, text in RUNBOOKS.items()],
+                    scope=SCOPE,
+                )
             )
             print(f"   ingest: { {o.value: n for o, n in report.outcomes.items()} }")
             edited = RUNBOOKS["cert-rotation"].replace("90 days", "60 days")
             report = await engine.ingest(
-                [runbook("cert-rotation", edited), runbook("db-failover", RUNBOOKS["db-failover"])],
-                scope=SCOPE,
+                IngestionRequest(
+                    documents=[
+                        runbook("cert-rotation", edited),
+                        runbook("db-failover", RUNBOOKS["db-failover"]),
+                    ],
+                    scope=SCOPE,
+                )
             )
             for document in report.documents:
                 outcome = f"{document.outcome.value} v{document.version}"
                 print(f"   re-ingest {document.document_id}: {outcome}")
-            result = await engine.retrieve("rotate certificates", scope=SCOPE, top_k=1)
+            result = await engine.retrieve(
+                RetrievalRequest(query="rotate certificates", scope=SCOPE, top_k=1)
+            )
             print(f"   cert-rotation now says: {result.evidence[0].display_text!r}")
 
-            deleted = await engine.delete(["legacy-vpn"], scope=SCOPE)
-            purged = await engine.purge(["contractor-access", "never-existed"], scope=SCOPE)
+            deleted = await engine.delete(DeleteRequest(document_ids=["legacy-vpn"], scope=SCOPE))
+            purged = await engine.purge(
+                PurgeRequest(document_ids=["contractor-access", "never-existed"], scope=SCOPE)
+            )
             print(f"   delete: deleted={deleted.deleted}")
             print(f"   purge:  purged={purged.purged} not_found={purged.not_found}")
-            result = await engine.retrieve("VPN access", scope=SCOPE)
+            result = await engine.retrieve(RetrievalRequest(query="VPN access", scope=SCOPE))
             print(f"   'VPN access' after delete+purge: {doc_ids(result.evidence)}")
-            describe(await engine.status(scope=SCOPE))
+            describe(await engine.status(StatusRequest(scope=SCOPE)))
 
         print("\nphase 2: restart with bge-m3 on pgvector (the dense method is new)")
         store = PgVectorStore(settings["PGVECTOR_DSN"], table_prefix=prefix)
         try:
             components = Components(embedding=BgeM3Embedding(bge), vector_store=store)
             async with engine_for(data_dir, components, index_wait=IndexWait.NONE) as engine:
-                status = await engine.status(scope=SCOPE)
+                status = await engine.status(StatusRequest(scope=SCOPE))
                 print(f"   index.dense after startup catch-up: {status.coverage['index.dense']}")
                 first = dense_generation(status)
-                result = await engine.retrieve(PARAPHRASE, scope=SCOPE, top_k=1, config=DENSE_ONLY)
+                result = await engine.retrieve(
+                    RetrievalRequest(query=PARAPHRASE, scope=SCOPE, top_k=1, execution=DENSE_ONLY)
+                )
                 print(f"   {PARAPHRASE!r} -> {doc_ids(result.evidence)}")
 
-                await engine.ingest([runbook("dns-outage", DNS_OUTAGE)], scope=SCOPE)
-                status = await engine.status(scope=SCOPE)
+                await engine.ingest(
+                    IngestionRequest(documents=[runbook("dns-outage", DNS_OUTAGE)], scope=SCOPE)
+                )
+                status = await engine.status(StatusRequest(scope=SCOPE))
                 print(
                     f"   after IndexWait.NONE ingest: active={status.documents_active} "
                     f"index.dense={status.coverage['index.dense']}"
                 )
-                result = await engine.retrieve(DNS_QUERY, scope=SCOPE, top_k=1, config=DENSE_ONLY)
+                result = await engine.retrieve(
+                    RetrievalRequest(query=DNS_QUERY, scope=SCOPE, top_k=1, execution=DENSE_ONLY)
+                )
                 warnings = sorted({w.code.value for w in result.warnings})
                 print(f"   {DNS_QUERY!r} -> {doc_ids(result.evidence)} warnings={warnings}")
-                task = await engine.backfill(scope=SCOPE, methods=["dense"])
-                done = await engine.wait_for(task, timeout=600)
+                task = await engine.backfill(BackfillRequest(scope=SCOPE, methods=["dense"]))
+                done = await engine.wait_for(TaskWaitRequest(task=task, timeout=600))
                 print(f"   backfill task: {done.state.value}")
-                describe(await engine.status(scope=SCOPE))
-                result = await engine.retrieve(DNS_QUERY, scope=SCOPE, top_k=1, config=DENSE_ONLY)
+                describe(await engine.status(StatusRequest(scope=SCOPE)))
+                result = await engine.retrieve(
+                    RetrievalRequest(query=DNS_QUERY, scope=SCOPE, top_k=1, execution=DENSE_ONLY)
+                )
                 print(f"   {DNS_QUERY!r} -> {doc_ids(result.evidence)}")
 
             print("\nphase 3: restart with a new embedding configuration (max_length=256)")
@@ -168,20 +201,24 @@ async def main() -> None:
                 embedding=BgeM3Embedding(bge, max_length=256), vector_store=store
             )
             async with engine_for(data_dir, components) as engine:
-                status = await engine.status(scope=SCOPE)
+                status = await engine.status(StatusRequest(scope=SCOPE))
                 second = dense_generation(status)
                 print(f"   re-embedded on startup (new generation): {second not in (None, first)}")
-                task = await engine.rebuild(scope=SCOPE, channel="index", method="dense")
-                done = await engine.wait_for(task, timeout=600)
+                task = await engine.rebuild(
+                    RebuildRequest(scope=SCOPE, channel="index", method="dense")
+                )
+                done = await engine.wait_for(TaskWaitRequest(task=task, timeout=600))
                 print(f"   rebuild task: {done.state.value}")
-                status = await engine.status(scope=SCOPE)
+                status = await engine.status(StatusRequest(scope=SCOPE))
                 third = dense_generation(status)
                 print(f"   rebuild switched generation: {third not in (None, second)}")
                 states = sorted(
                     g.state.value for g in status.generations if g.method == "index.dense"
                 )
                 print(f"   dense generations: {states}")
-                result = await engine.retrieve(PARAPHRASE, scope=SCOPE, top_k=1, config=DENSE_ONLY)
+                result = await engine.retrieve(
+                    RetrievalRequest(query=PARAPHRASE, scope=SCOPE, top_k=1, execution=DENSE_ONLY)
+                )
                 print(f"   {PARAPHRASE!r} -> {doc_ids(result.evidence)}")
                 print(f"   tasks: {dict(sorted(status.tasks.items()))}")
                 health = await engine.health()

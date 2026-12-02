@@ -55,7 +55,7 @@ errors derive from `RetrievalLoomError` and carry `code`, `retryable` and
 
 **Results are `partial` right after startup.**
 In-memory indexes are rebuilt by the first background round. Call
-`await engine.run_lifecycle_once(scope)` after opening, or use
+`await engine.run_lifecycle_once(LifecycleRoundRequest(scope=scope))` after opening, or use
 `LifecycleConfig(background=False)`.
 
 **`ResourceAdmissionError` under load.**

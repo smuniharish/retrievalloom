@@ -13,9 +13,9 @@ your calls.
 | Foreground | `LifecycleConfig(background=False)` | During `ingest`, `delete`, `purge`, `wait_for`, and `run_lifecycle_once` only | Tests, scripts, serverless, and apps that schedule work themselves |
 
 ```python
-from retrievalloom import LifecycleConfig, create_retrieval_engine
+from retrievalloom import EngineConfig, LifecycleConfig, create_retrieval_engine
 
-engine = create_retrieval_engine(lifecycle=LifecycleConfig(background=False))
+engine = create_retrieval_engine(EngineConfig(lifecycle=LifecycleConfig(background=False)))
 ```
 
 With `IngestionConfig(index_wait="all")`, the default, `ingest` and `delete`
@@ -23,7 +23,7 @@ wait for one indexing round of their scope, up to `index_wait_timeout`
 (120 s). The documents are searchable when the call returns, in either mode.
 
 A foreground engine that shares a store with other engines must call
-`await engine.run_lifecycle_once()` at least every `instance_ttl` (120 s).
+`await engine.run_lifecycle_once(LifecycleRoundRequest())` at least every `instance_ttl` (120 s).
 The round renews its registration and indexes documents other engines wrote.
 
 ## Start without partial results
@@ -36,12 +36,12 @@ The keyword, fuzzy, and sparse indexes live in memory. After a restart with a
 - Background: the rebuild runs in the first round, and earlier requests
   return `partial` with `index_missing`. Set `wait_for_rebuild=True` to open
   only once it is done, bounded by `rebuild_timeout` (300 s), or call
-  `await engine.run_lifecycle_once(scope)` after opening.
+  `await engine.run_lifecycle_once(LifecycleRoundRequest(scope=scope))` after opening.
 
 ```python
 engine = create_retrieval_engine(
+    EngineConfig(lifecycle=LifecycleConfig(wait_for_rebuild=True, rebuild_timeout=120)),
     resources=EngineResources(data_dir=Path("var/rl")),
-    lifecycle=LifecycleConfig(wait_for_rebuild=True, rebuild_timeout=120),
 )
 ```
 
@@ -50,13 +50,13 @@ engine = create_retrieval_engine(
 Both queue a durable task and return a `LifecycleTaskRef` at once.
 
 ```python
-ref = await engine.backfill(scope=scope, channels=["index"], methods=["dense"])
-result = await engine.wait_for(ref, timeout=300)
+ref = await engine.backfill(BackfillRequest(scope=scope, channels=["index"], methods=["dense"]))
+result = await engine.wait_for(TaskWaitRequest(task=ref, timeout=300))
 if result.state.value != "succeeded":
     raise RuntimeError(result.error)
 
-ref = await engine.rebuild(scope=scope, channel="index", method="dense")
-await engine.wait_for(ref, timeout=600)
+ref = await engine.rebuild(RebuildRequest(scope=scope, channel="index", method="dense"))
+await engine.wait_for(TaskWaitRequest(task=ref, timeout=600))
 ```
 
 - `backfill` indexes every document the selected units do not cover yet and
@@ -75,7 +75,7 @@ await engine.wait_for(ref, timeout=600)
 ## Watch progress
 
 ```python
-status = await engine.status(scope=scope)
+status = await engine.status(StatusRequest(scope=scope))
 status.documents_active, status.documents_deleted
 status.coverage  # {"index.dense": {"ready": 120, "pending": 3}, ...}
 status.generations  # method, generation id, state, backend id

@@ -38,12 +38,16 @@ from retrievalloom import (
     And,
     Components,
     DocumentInput,
+    EngineConfig,
     Eq,
+    IngestionRequest,
     LifecycleConfig,
     RetrievalConfig,
     RetrievalExecutionConfig,
+    RetrievalRequest,
     Scope,
     SourceDescriptor,
+    StatusRequest,
     TextRepresentation,
     create_retrieval_engine,
 )
@@ -82,15 +86,17 @@ async def main() -> None:
         cache=cache,
     )
     engine = create_retrieval_engine(
-        retrieval=RetrievalConfig(request_timeout=300.0, method_timeout=240.0),
+        EngineConfig(
+            retrieval=RetrievalConfig(request_timeout=300.0, method_timeout=240.0),
+            lifecycle=LifecycleConfig(background=False),
+        ),
         components=components,
-        lifecycle=LifecycleConfig(background=False),
     )
     try:
         async with engine:
-            report = await engine.ingest(articles(), scope=SCOPE)
+            report = await engine.ingest(IngestionRequest(documents=articles(), scope=SCOPE))
             print(f"ingested: { {o.value: n for o, n in report.outcomes.items()} }")
-            status = await engine.status(scope=SCOPE)
+            status = await engine.status(StatusRequest(scope=SCOPE))
             print(f"coverage: {dict(sorted(status.coverage.items()))}")
 
             questions = [
@@ -112,7 +118,9 @@ async def main() -> None:
                 ),
             ]
             for question, filters in questions:
-                result = await engine.retrieve(question, scope=SCOPE, filters=filters, top_k=3)
+                result = await engine.retrieve(
+                    RetrievalRequest(query=question, scope=SCOPE, filters=filters, top_k=3)
+                )
                 print(f"\nQ: {question}")
                 for rank, item in enumerate(result.evidence, start=1):
                     source = item.sources[0]
@@ -132,10 +140,14 @@ async def main() -> None:
                     sparse=name == "sparse",
                     dense=name == "dense",
                 )
-                result = await engine.retrieve(question, scope=SCOPE, top_k=2, config=config)
+                result = await engine.retrieve(
+                    RetrievalRequest(query=question, scope=SCOPE, top_k=2, execution=config)
+                )
                 print(f"  {name:<7} -> {doc_ids(result.evidence)}")
             config = RetrievalExecutionConfig(include_candidates=True)
-            result = await engine.retrieve(question, scope=SCOPE, top_k=2, config=config)
+            result = await engine.retrieve(
+                RetrievalRequest(query=question, scope=SCOPE, top_k=2, execution=config)
+            )
             print(f"  hybrid+rerank -> {doc_ids(result.evidence)}")
             for candidate in sorted(
                 result.candidates or (), key=lambda c: -(c.scores.rerank or 0.0)
@@ -147,7 +159,9 @@ async def main() -> None:
                 )
             # Identical requests against an unchanged index snapshot are served by the cache.
             repeat = await engine.retrieve(
-                questions[0][0], scope=SCOPE, filters=questions[0][1], top_k=3
+                RetrievalRequest(
+                    query=questions[0][0], scope=SCOPE, filters=questions[0][1], top_k=3
+                )
             )
             print(f"\nrepeated question -> {doc_ids(repeat.evidence)}")
             print(f"cache: hits={cache.hits} misses={cache.misses}")

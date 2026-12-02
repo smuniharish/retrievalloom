@@ -28,7 +28,7 @@ from retrievalloom import (
     WarningCode,
 )
 from retrievalloom.domain.records import Channel
-from retrievalloom.domain.retrieval import RetrievalRequest
+from retrievalloom.domain.retrieval import ResolvedRetrievalRequest
 from retrievalloom.evidence.fusion import CombSUMFusion, RRFFusion, WeightedScoreFusion
 from retrievalloom.index.fuzzy import RapidFuzzIndex
 from retrievalloom.index.keyword import AhoCorasickKeywordIndex
@@ -51,13 +51,15 @@ def _units() -> dict[str, Any]:
     return units
 
 
-def _request(execution: RetrievalExecutionConfig | None = None, **kwargs: Any) -> RetrievalRequest:
+def _request(
+    execution: RetrievalExecutionConfig | None = None, **kwargs: Any
+) -> ResolvedRetrievalRequest:
     values: dict[str, Any] = {"request_id": "r", "scope": SCOPE, "query": "hello", "top_k": 5}
     values.update(kwargs)
-    return RetrievalRequest(execution=execution or RetrievalExecutionConfig(), **values)
+    return ResolvedRetrievalRequest(execution=execution or RetrievalExecutionConfig(), **values)
 
 
-def _plan(config: RetrievalConfig, request: RetrievalRequest, **kwargs: Any) -> Any:
+def _plan(config: RetrievalConfig, request: ResolvedRetrievalRequest, **kwargs: Any) -> Any:
     options: dict[str, Any] = {
         "method_fusion": None,
         "channel_fusion": None,

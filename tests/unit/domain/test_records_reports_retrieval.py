@@ -27,9 +27,9 @@ from retrievalloom.domain.retrieval import (
     NLIJudgement,
     NLILabel,
     ObjectRef,
+    ResolvedRetrievalRequest,
     RetrievalExecutionConfig,
     RetrievalHit,
-    RetrievalRequest,
 )
 from retrievalloom.errors import BackendTimeoutError, VersionConflictError
 
@@ -227,7 +227,7 @@ def test_nli_judgement_confidence_bounds() -> None:
 
 
 def test_retrieval_request_validation() -> None:
-    request = RetrievalRequest.model_validate(
+    request = ResolvedRetrievalRequest.model_validate(
         {
             "request_id": "r",
             "scope": {"tenant_id": "t"},
@@ -240,14 +240,15 @@ def test_retrieval_request_validation() -> None:
     assert request.execution == RetrievalExecutionConfig()
     for bad in ({"query": "   "}, {"query": ""}, {"top_k": 0}):
         with pytest.raises(PydanticValidationError):
-            RetrievalRequest.model_validate(
+            ResolvedRetrievalRequest.model_validate(
                 {"request_id": "r", "scope": {"tenant_id": "t"}, "query": "q", "top_k": 1} | bad
             )
 
 
 def test_execution_config_rejects_invalid_overrides() -> None:
+    untrusted: dict[str, object] = {"timeout": 0}
     with pytest.raises(PydanticValidationError):
-        RetrievalExecutionConfig.model_validate({"timeout": 0})
+        RetrievalExecutionConfig.model_validate(untrusted)
     with pytest.raises(PydanticValidationError):
         RetrievalExecutionConfig.model_validate({"method_fusion": "max"})
     with pytest.raises(PydanticValidationError):

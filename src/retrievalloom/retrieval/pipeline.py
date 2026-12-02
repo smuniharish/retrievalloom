@@ -15,6 +15,7 @@ from retrievalloom.domain.filters import combine
 from retrievalloom.domain.hashing import digest_json
 from retrievalloom.domain.records import Channel, IndexMethod
 from retrievalloom.domain.retrieval import (
+    MatchDetail,
     ResultStatus,
     RetrievalResult,
     RetrievalWarning,
@@ -55,6 +56,7 @@ if TYPE_CHECKING:
         GraphRetrieverABC,
         GraphStoreABC,
         KeywordIndexABC,
+        NavigationDirection,
         SparseIndexABC,
         StructureEngineABC,
         VectorStoreABC,
@@ -62,7 +64,12 @@ if TYPE_CHECKING:
     from retrievalloom.contracts.infra import CacheABC, ProvenanceRecorderABC
     from retrievalloom.contracts.models import NLIABC, RerankerABC, RerankScore, TokenizerABC
     from retrievalloom.domain.filters import FilterExpression
-    from retrievalloom.domain.retrieval import Candidate, Evidence, RetrievalHit, RetrievalRequest
+    from retrievalloom.domain.retrieval import (
+        Candidate,
+        Evidence,
+        ResolvedRetrievalRequest,
+        RetrievalHit,
+    )
     from retrievalloom.index.embedding import EmbeddingValidator
     from retrievalloom.lifecycle.indexer import ReaderTracker
     from retrievalloom.lifecycle.units import IndexUnit
@@ -107,7 +114,7 @@ class PipelineComponents:
 
 @dataclass(slots=True)
 class _Run:
-    request: RetrievalRequest
+    request: ResolvedRetrievalRequest
     plan: ExecutionPlan
     filters: FilterExpression | None
     deadline: float
@@ -217,7 +224,7 @@ class RetrievalPipeline:
 
     # entry point ----------------------------------------------------------------------
     async def retrieve(
-        self, request: RetrievalRequest, *, row_filter: FilterExpression | None = None
+        self, request: ResolvedRetrievalRequest, *, row_filter: FilterExpression | None = None
     ) -> RetrievalResult:
         """Run ``request``; ``row_filter`` is the access policy's mandatory filter."""
         started = time.perf_counter()
@@ -298,7 +305,9 @@ class RetrievalPipeline:
             await self._c.cache.set(namespace, key, result)
         return result
 
-    async def _record(self, request: RetrievalRequest, result: RetrievalResult) -> RetrievalResult:
+    async def _record(
+        self, request: ResolvedRetrievalRequest, result: RetrievalResult
+    ) -> RetrievalResult:
         try:
             await self._c.recorder.record_retrieval(request, result)
         except TenantIsolationError:
@@ -485,8 +494,10 @@ class RetrievalPipeline:
         started = time.perf_counter()
         try:
             async with asyncio.timeout(self._c.config.method_timeout):
-                hits = await self._search(run, ready, tokens)
-            results[planned.name] = self._check_hits(run, ready, hits)
+                hits = self._check_hits(run, ready, await self._search(run, ready, tokens))
+                if unit.channel == Channel.STRUCTURE:
+                    hits = await self._expand_structure(run, ready, hits)
+            results[planned.name] = hits
             pending.discard(planned.name)
         except TenantIsolationError:
             raise
@@ -562,7 +573,63 @@ class RetrievalPipeline:
                 backend = cast("StructureEngineABC", unit.backend)
                 return await backend.search(scope, generation, request.query, limit, filters)
 
-    async def _query_vector(self, request: RetrievalRequest) -> tuple[float, ...]:
+    async def _expand_structure(
+        self, run: _Run, ready: ReadyMethod, seeds: list[RetrievalHit]
+    ) -> list[RetrievalHit]:
+        """Append the configured structural relations of the best matching nodes.
+
+        Expanded nodes rank below every matched node (they are context, not matches) and
+        record their seed and relation. A failing navigation keeps the matched nodes and
+        reports ``STAGE_FAILED_DEGRADED``.
+        """
+        config = self._c.config.channels.structure
+        if not config.expand or not seeds:
+            return seeds
+        unit = ready.planned.unit
+        backend = cast("StructureEngineABC", unit.backend)
+        scope, generation = run.request.scope, ready.generation_id
+        seen = {hit.object_ref.object_id for hit in seeds}
+        # Score-less (rank-only) backends get score-less expansions; otherwise every
+        # expansion scores strictly below the weakest matched node.
+        scores = [hit.raw_score for hit in seeds if hit.raw_score is not None]
+        floor = min(scores) if len(scores) == len(seeds) else None
+        step = 0.0 if floor is None else max(abs(floor), 1.0) / (config.max_expanded + 1)
+        expanded: list[RetrievalHit] = []
+        try:
+            for seed in seeds[: config.expand_seeds]:
+                for relation in config.expand:
+                    related = await backend.navigate(
+                        scope, generation, seed.object_ref.object_id, relation
+                    )
+                    for object_id in related:
+                        if object_id in seen or len(expanded) == config.max_expanded:
+                            continue
+                        seen.add(object_id)
+                        expanded.append(
+                            _expansion_hit(
+                                seed,
+                                object_id,
+                                relation,
+                                raw_score=(
+                                    None if floor is None else floor - step * (len(expanded) + 1)
+                                ),
+                                rank=len(seeds) + len(expanded) + 1,
+                            )
+                        )
+        # Expansion only adds optional context, so any failure degrades to the matches.
+        except Exception as exc:
+            self._c.logger.warning("structure_expansion_failed", error_type=type(exc).__name__)
+            run.warn(
+                WarningCode.STAGE_FAILED_DEGRADED,
+                "structure expansion failed; matched nodes are kept",
+                channel=unit.channel,
+                method=unit.method,
+                error_type=type(exc).__name__,
+            )
+            return seeds
+        return [*seeds, *expanded]
+
+    async def _query_vector(self, request: ResolvedRetrievalRequest) -> tuple[float, ...]:
         embedder = self._c.embedder
         assert embedder is not None
         cache = self._c.embedding_cache
@@ -628,15 +695,21 @@ class RetrievalPipeline:
         for ready in snapshot.methods:
             name = ready.planned.name
             unit_hits = hits.get(name, ())
+            matched = [hit for hit in unit_hits if _expansion_seed(hit) is None]
             kept = [
-                hit.object_ref.object_id
-                for hit in unit_hits
-                if hit.object_ref.object_id in survivors
+                hit.object_ref.object_id for hit in matched if hit.object_ref.object_id in survivors
             ]
             k = ready.planned.candidate_k
-            allowed.update(kept[:k])
+            seeds = set(kept[:k])
+            allowed.update(seeds)
+            # Structural context survives only around a matched node that survived.
+            allowed.update(
+                hit.object_ref.object_id
+                for hit in unit_hits
+                if _expansion_seed(hit) in seeds and hit.object_ref.object_id in survivors
+            )
             limit = self._fetch_limit(run, ready)
-            if limit > k and len(unit_hits) >= limit and len(kept) < k:
+            if limit > k and len(matched) >= limit and len(kept) < k:
                 short.append(name)
         if short:
             run.warn(
@@ -889,3 +962,38 @@ def _rerank_scores(scores: Sequence[RerankScore], targets: Sequence[Candidate]) 
 
 
 __all__ = ["PipelineComponents", "RetrievalPipeline", "result_status"]
+
+
+_EXPANSION = "structure_expansion"
+
+
+def _expansion_hit(
+    seed: RetrievalHit,
+    object_id: str,
+    relation: NavigationDirection,
+    *,
+    raw_score: float | None,
+    rank: int,
+) -> RetrievalHit:
+    return seed.model_copy(
+        update={
+            "object_ref": seed.object_ref.model_copy(update={"object_id": object_id}),
+            "raw_score": raw_score,
+            "rank": rank,
+            "matched": (
+                MatchDetail(
+                    kind=_EXPANSION,
+                    matched=relation.value,
+                    details={"seed_object_id": seed.object_ref.object_id},
+                ),
+            ),
+        }
+    )
+
+
+def _expansion_seed(hit: RetrievalHit) -> str | None:
+    """Seed object id of a structural expansion hit, ``None`` for a matched hit."""
+    for detail in hit.matched:
+        if detail.kind == _EXPANSION:
+            return str(detail.details["seed_object_id"])
+    return None

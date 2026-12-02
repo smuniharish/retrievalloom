@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from retrievalloom import EngineResources, LifecycleConfig, create_retrieval_engine
+from retrievalloom import EngineConfig, EngineResources, LifecycleConfig, create_retrieval_engine
 from retrievalloom.domain.hashing import random_id
 from tests.support import shared_manager
 
@@ -85,12 +85,18 @@ async def drop_collections(url: str, prefix: str) -> None:
         await client.close()
 
 
-def make_engine(data_dir: Path | None = None, **layers: Any) -> RetrievalEngine:
-    """Engine with a foreground lifecycle and the shared session resource manager."""
+def make_engine(
+    data_dir: Path | None = None, *, components: Components | None = None, **layers: Any
+) -> RetrievalEngine:
+    """Engine with a foreground lifecycle and the shared session resource manager.
+
+    ``layers`` are ``EngineConfig`` fields.
+    """
     layers.setdefault("lifecycle", LifecycleConfig(background=False))
     return create_retrieval_engine(
+        EngineConfig(**layers),
+        components=components,
         resources=EngineResources(resource_manager=shared_manager(), data_dir=data_dir),
-        **layers,
     )
 
 

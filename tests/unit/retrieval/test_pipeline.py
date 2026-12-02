@@ -21,6 +21,7 @@ from retrievalloom import (
     Components,
     ConfigurationError,
     ConsolidationConfig,
+    DeleteRequest,
     DocumentInput,
     EngineLimits,
     Eq,
@@ -29,6 +30,8 @@ from retrievalloom import (
     IndexChannelConfig,
     IndexWait,
     IngestionConfig,
+    IngestionRequest,
+    LifecycleRoundRequest,
     MethodConfig,
     NLIConfig,
     OperationTimeoutError,
@@ -37,6 +40,7 @@ from retrievalloom import (
     ResultStatus,
     RetrievalConfig,
     RetrievalExecutionConfig,
+    RetrievalRequest,
     Scope,
     Severity,
     StructureChannelConfig,
@@ -98,7 +102,7 @@ DOCS = [
 @contextlib.asynccontextmanager
 async def ingested(**kwargs: Any) -> AsyncGenerator[RetrievalEngine]:
     async with opened(**kwargs) as engine:
-        await engine.ingest(DOCS, scope=ACME)
+        await engine.ingest(IngestionRequest(documents=DOCS, scope=ACME))
         yield engine
 
 
@@ -167,26 +171,34 @@ async def test_constructor_rejects_missing_components() -> None:
 # entry point, caching, provenance ----------------------------------------------------------
 async def test_empty_scope_is_empty_result() -> None:
     async with ingested() as engine:
-        result = await engine.retrieve("asyncio", scope=Scope(tenant_id="x"))
+        result = await engine.retrieve(
+            RetrievalRequest(query="asyncio", scope=Scope(tenant_id="x"))
+        )
     assert result.status == ResultStatus.EMPTY
     assert result.evidence == ()
 
 
 async def test_no_matching_candidates_is_empty() -> None:
     async with ingested() as engine:
-        result = await engine.retrieve("zzzqqq", scope=ACME)
+        result = await engine.retrieve(RetrievalRequest(query="zzzqqq", scope=ACME))
     assert result.status == ResultStatus.EMPTY
 
 
 async def test_complete_results_are_cached_and_partial_ones_are_not() -> None:
     cache = DictCache()
     async with ingested(components=Components(cache=cache)) as engine:
-        first = await engine.retrieve("asyncio", scope=ACME, request_id="a")
-        second = await engine.retrieve("asyncio", scope=ACME, request_id="b")
+        first = await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME, request_id="a"))
+        second = await engine.retrieve(
+            RetrievalRequest(query="asyncio", scope=ACME, request_id="b")
+        )
         assert cache.hits == 1
         partial_config = RetrievalExecutionConfig(dense=True)
-        partial = await engine.retrieve("asyncio", scope=ACME, config=partial_config)
-        await engine.retrieve("asyncio", scope=ACME, config=partial_config)
+        partial = await engine.retrieve(
+            RetrievalRequest(query="asyncio", scope=ACME, execution=partial_config)
+        )
+        await engine.retrieve(
+            RetrievalRequest(query="asyncio", scope=ACME, execution=partial_config)
+        )
     assert first.status == ResultStatus.COMPLETE
     assert second.request_id == "b"
     assert second.evidence == first.evidence
@@ -197,7 +209,9 @@ async def test_complete_results_are_cached_and_partial_ones_are_not() -> None:
 async def test_recorder_receives_every_retrieval() -> None:
     recorder = RecordingRecorder()
     async with ingested(components=Components(provenance_recorder=recorder)) as engine:
-        result = await engine.retrieve("asyncio", scope=ACME, request_id="r1")
+        result = await engine.retrieve(
+            RetrievalRequest(query="asyncio", scope=ACME, request_id="r1")
+        )
     [(request, recorded)] = recorder.retrievals
     assert request.request_id == "r1"
     assert recorded.evidence == result.evidence
@@ -215,7 +229,7 @@ async def test_sparse_query_carries_raw_text(monkeypatch: pytest.MonkeyPatch) ->
             return await original(scope, generation, query, *args)
 
         monkeypatch.setattr(backend, "search", search)
-        await engine.retrieve("Asyncio Loops?", scope=ACME)
+        await engine.retrieve(RetrievalRequest(query="Asyncio Loops?", scope=ACME))
     assert [(q.tokens, q.text) for q in queries] == [(("asyncio", "loops"), "Asyncio Loops?")]
 
 
@@ -223,10 +237,10 @@ async def test_recorder_failure_degrades_or_fails() -> None:
     recorder = RecordingRecorder()
     async with ingested(components=Components(provenance_recorder=recorder)) as engine:
         recorder.error = RuntimeError("down")
-        result = await engine.retrieve("asyncio", scope=ACME)
+        result = await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
         recorder.error = TenantIsolationError("leak")
         with pytest.raises(TenantIsolationError):
-            await engine.retrieve("asyncio", scope=ACME)
+            await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
     assert result.status == ResultStatus.PARTIAL
     assert _warning(result, WarningCode.PROVENANCE_RECORDING_FAILED).details == {
         "error_type": "RuntimeError"
@@ -237,7 +251,7 @@ async def test_recorder_failure_degrades_or_fails() -> None:
     async with ingested(retrieval=strict, components=Components(provenance_recorder=recorder)) as e:
         recorder.error = RuntimeError("down")
         with pytest.raises(ProvenanceError):
-            await e.retrieve("asyncio", scope=ACME)
+            await e.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
 
 
 # method execution --------------------------------------------------------------------------
@@ -245,7 +259,9 @@ async def test_request_deadline_reports_pending_methods(monkeypatch: pytest.Monk
     config = RetrievalExecutionConfig(timeout=0.3)
     async with ingested() as engine:
         _patch_search(monkeypatch, engine, KEYWORD, sleep=5)
-        result = await engine.retrieve("asyncio", scope=ACME, config=config)
+        result = await engine.retrieve(
+            RetrievalRequest(query="asyncio", scope=ACME, execution=config)
+        )
     timeout = _warning(result, WarningCode.TIMEOUT_PARTIAL)
     assert (timeout.channel, timeout.method) == (Channel.INDEX, "keyword")
     assert result.status == ResultStatus.PARTIAL
@@ -255,7 +271,7 @@ async def test_request_deadline_reports_pending_methods(monkeypatch: pytest.Monk
     async with ingested(retrieval=strict) as engine:
         _patch_search(monkeypatch, engine, KEYWORD, sleep=5)
         with pytest.raises(OperationTimeoutError) as caught:
-            await engine.retrieve("asyncio", scope=ACME, config=config)
+            await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME, execution=config))
     assert caught.value.details == {"pending": [KEYWORD]}
 
 
@@ -263,7 +279,7 @@ async def test_method_timeout_degrades_or_fails(monkeypatch: pytest.MonkeyPatch)
     config = RetrievalConfig(method_timeout=0.05)
     async with ingested(retrieval=config) as engine:
         _patch_search(monkeypatch, engine, KEYWORD, sleep=5)
-        result = await engine.retrieve("asyncio", scope=ACME)
+        result = await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
     warning = _warning(result, WarningCode.TIMEOUT_PARTIAL)
     assert warning.details["error_type"] == "TimeoutError"
     assert result.evidence
@@ -278,21 +294,21 @@ async def test_method_timeout_degrades_or_fails(monkeypatch: pytest.MonkeyPatch)
     async with ingested(retrieval=failing) as engine:
         _patch_search(monkeypatch, engine, KEYWORD, sleep=5)
         with pytest.raises(OperationTimeoutError) as caught:
-            await engine.retrieve("asyncio", scope=ACME)
+            await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
     assert caught.value.details == {"method": KEYWORD}
 
 
 async def test_method_errors_degrade_or_propagate(monkeypatch: pytest.MonkeyPatch) -> None:
     async with ingested() as engine:
         _patch_search(monkeypatch, engine, SPARSE, error=RuntimeError("boom"))
-        result = await engine.retrieve("asyncio", scope=ACME)
+        result = await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
         degraded = _warning(result, WarningCode.STAGE_FAILED_DEGRADED)
         assert (degraded.method, degraded.details) == ("sparse", {"error_type": "RuntimeError"})
         assert result.status == ResultStatus.PARTIAL
 
         _patch_search(monkeypatch, engine, SPARSE, error=TenantIsolationError("leak"))
         with pytest.raises(TenantIsolationError):
-            await engine.retrieve("asyncio", scope=ACME)
+            await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
 
     failing = RetrievalConfig(
         channels=ChannelsConfig(index=IndexChannelConfig(fuzzy=FuzzyConfig(on_error="fail")))
@@ -300,11 +316,11 @@ async def test_method_errors_degrade_or_propagate(monkeypatch: pytest.MonkeyPatc
     async with ingested(retrieval=failing) as engine:
         _patch_search(monkeypatch, engine, FUZZY, error=RuntimeError("boom"))
         with pytest.raises(RuntimeError, match="boom"):
-            await engine.retrieve("asyncio", scope=ACME)
+            await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
         nested = ExceptionGroup("outer", [ExceptionGroup("inner", [KeyError("leaf")])])
         _patch_search(monkeypatch, engine, FUZZY, error=nested)
         with pytest.raises(KeyError, match="leaf"):
-            await engine.retrieve("asyncio", scope=ACME)
+            await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
 
 
 async def test_tokenizer_must_return_one_list(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -316,10 +332,14 @@ async def test_tokenizer_must_return_one_list(monkeypatch: pytest.MonkeyPatch) -
 
         monkeypatch.setattr(tokenizer, "tokenize", tokenize)
         with pytest.raises(ComponentContractError):
-            await engine.retrieve("asyncio", scope=ACME)
+            await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
         # keyword alone needs no tokens
         only_keyword = RetrievalExecutionConfig(fuzzy=False, sparse=False)
-        assert (await engine.retrieve("asyncio", scope=ACME, config=only_keyword)).evidence
+        assert (
+            await engine.retrieve(
+                RetrievalRequest(query="asyncio", scope=ACME, execution=only_keyword)
+            )
+        ).evidence
 
 
 async def test_hit_contract_checks(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -335,7 +355,7 @@ async def test_hit_contract_checks(monkeypatch: pytest.MonkeyPatch) -> None:
 
         _patch_search(monkeypatch, engine, KEYWORD, other_scope)
         with pytest.raises(TenantIsolationError):
-            await engine.retrieve("asyncio", scope=ACME)
+            await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
 
         def other_generation(hits: Sequence[RetrievalHit]) -> list[RetrievalHit]:
             ref = {"generation_id": "gen-x"}
@@ -345,7 +365,7 @@ async def test_hit_contract_checks(monkeypatch: pytest.MonkeyPatch) -> None:
             ]
 
         _patch_search(monkeypatch, engine, KEYWORD, other_generation)
-        result = await engine.retrieve("asyncio", scope=ACME)
+        result = await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
         assert _warning(result, WarningCode.STAGE_FAILED_DEGRADED).details == {
             "error_type": "ComponentContractError"
         }
@@ -357,7 +377,7 @@ async def test_hit_contract_checks(monkeypatch: pytest.MonkeyPatch) -> None:
             ]
 
         _patch_search(monkeypatch, engine, KEYWORD, other_channel)
-        result = await engine.retrieve("asyncio", scope=ACME)
+        result = await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
         assert WarningCode.STAGE_FAILED_DEGRADED in _codes(result)
 
 
@@ -375,7 +395,11 @@ async def test_duplicate_hits_are_dropped_and_lists_truncated(
 
         _patch_search(monkeypatch, engine, KEYWORD, duplicated)
         result = await engine.retrieve(
-            "asyncio", scope=ACME, config=RetrievalExecutionConfig(include_candidates=True)
+            RetrievalRequest(
+                query="asyncio",
+                scope=ACME,
+                execution=RetrievalExecutionConfig(include_candidates=True),
+            )
         )
     assert result.candidates is not None
     keyword_ids = [
@@ -394,7 +418,11 @@ async def test_missing_scores_fall_back_to_ranks(
 
         _patch_search(monkeypatch, engine, KEYWORD, unscored)
         result = await engine.retrieve(
-            "asyncio", scope=ACME, config=RetrievalExecutionConfig(include_candidates=True)
+            RetrievalRequest(
+                query="asyncio",
+                scope=ACME,
+                execution=RetrievalExecutionConfig(include_candidates=True),
+            )
         )
     assert result.candidates is not None
     keyword = [
@@ -415,7 +443,7 @@ class _DroppingFusion(RRFFusion):
 async def test_channel_fusion_must_return_every_candidate() -> None:
     async with ingested(components=Components(channel_fusion=_DroppingFusion())) as engine:
         with pytest.raises(ComponentContractError):
-            await engine.retrieve("asyncio", scope=ACME)
+            await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
 
 
 # rerank -------------------------------------------------------------------------------------
@@ -439,7 +467,11 @@ async def test_rerank_orders_targets_and_floors_the_rest() -> None:
     components = Components(reranker=OverlapReranker())
     async with ingested(retrieval=config, components=components) as engine:
         result = await engine.retrieve(
-            "asyncio services", scope=ACME, config=RetrievalExecutionConfig(include_candidates=True)
+            RetrievalRequest(
+                query="asyncio services",
+                scope=ACME,
+                execution=RetrievalExecutionConfig(include_candidates=True),
+            )
         )
     assert result.candidates is not None
     [top, *rest] = result.candidates
@@ -458,7 +490,11 @@ async def test_rerank_skipped_without_text(monkeypatch: pytest.MonkeyPatch) -> N
     async with ingested(retrieval=config, components=components) as engine:
         _patch_candidates(monkeypatch, engine, text=None)
         result = await engine.retrieve(
-            "asyncio", scope=ACME, config=RetrievalExecutionConfig(include_candidates=True)
+            RetrievalRequest(
+                query="asyncio",
+                scope=ACME,
+                execution=RetrievalExecutionConfig(include_candidates=True),
+            )
         )
     assert result.candidates
     assert all(c.scores.rerank is None and c.nli == () for c in result.candidates)
@@ -476,7 +512,7 @@ async def test_rerank_skipped_without_text(monkeypatch: pytest.MonkeyPatch) -> N
 async def test_rerank_errors_degrade(error: BaseException, code: WarningCode) -> None:
     components = Components(reranker=_ScriptedReranker(_raise(error)))
     async with ingested(components=components) as engine:
-        result = await engine.retrieve("asyncio", scope=ACME)
+        result = await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
     warning = _warning(result, code)
     assert warning.details == {"stage": "rerank", "error_type": type(error).__name__}
     assert result.evidence
@@ -496,7 +532,7 @@ async def test_rerank_contract_violations_degrade(
     script: Callable[[list[RerankScore]], Sequence[RerankScore]],
 ) -> None:
     async with ingested(components=Components(reranker=_ScriptedReranker(script))) as engine:
-        result = await engine.retrieve("asyncio", scope=ACME)
+        result = await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
     assert _warning(result, WarningCode.STAGE_FAILED_DEGRADED).details == {
         "stage": "rerank",
         "error_type": "ComponentContractError",
@@ -508,14 +544,14 @@ async def test_rerank_fail_policy_raises() -> None:
     reranker = _ScriptedReranker(_raise(TimeoutError()))
     async with ingested(retrieval=config, components=Components(reranker=reranker)) as engine:
         with pytest.raises(OperationTimeoutError, match="rerank"):
-            await engine.retrieve("asyncio", scope=ACME)
+            await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
         reranker.script = _raise(RuntimeError("down"))
         with pytest.raises(RuntimeError, match="down"):
-            await engine.retrieve("asyncio", scope=ACME)
+            await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
     async with ingested(components=Components(reranker=reranker)) as engine:
         reranker.script = _raise(TenantIsolationError("leak"))
         with pytest.raises(TenantIsolationError):
-            await engine.retrieve("asyncio", scope=ACME)
+            await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
 
 
 # default FlashRank reranker -----------------------------------------------------------------
@@ -523,7 +559,7 @@ async def test_default_reranker_without_model_keeps_fused_order(tmp_path: Path) 
     config = RetrievalConfig(reranking=RerankingConfig(model_dir=tmp_path))
     async with ingested(retrieval=config) as engine:
         health = await engine.health()
-        result = await engine.retrieve("asyncio", scope=ACME)
+        result = await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
     assert all("flashrank" not in report.component for report in health.components)
     assert WarningCode.RERANKER_UNAVAILABLE not in _codes(result)
     assert "rerank" not in [s.stage for s in result.evidence[0].provenance.stage_trail]
@@ -533,10 +569,10 @@ async def test_default_reranker_is_wired_when_available(monkeypatch: pytest.Monk
     reranker = OverlapReranker()
     monkeypatch.setattr(engine_module, "_default_reranker", lambda config, data_dir: reranker)
     async with ingested() as engine:
-        result = await engine.retrieve("asyncio", scope=ACME)
+        result = await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
     assert "rerank" in [s.stage for s in result.evidence[0].provenance.stage_trail]
     async with ingested(retrieval=RetrievalConfig(reranking=RerankingConfig(enabled=False))) as e:
-        result = await e.retrieve("asyncio", scope=ACME)
+        result = await e.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
     assert "rerank" not in [s.stage for s in result.evidence[0].provenance.stage_trail]
 
 
@@ -567,10 +603,12 @@ async def test_nli_judges_targets_for_query_and_claims() -> None:
     config = RetrievalConfig(nli=NLIConfig(enabled=True, nli_k=1))
     async with ingested(retrieval=config, components=Components(nli=RuleNLI())) as engine:
         result = await engine.retrieve(
-            "asyncio",
-            scope=ACME,
-            claims=["asyncio loops"],
-            config=RetrievalExecutionConfig(include_candidates=True),
+            RetrievalRequest(
+                query="asyncio",
+                scope=ACME,
+                claims=["asyncio loops"],
+                execution=RetrievalExecutionConfig(include_candidates=True),
+            )
         )
     assert result.candidates is not None
     [first, *rest] = result.candidates
@@ -583,11 +621,11 @@ async def test_nli_misalignment_degrades_or_fails() -> None:
     nli = _ScriptedNLI(lambda judgements: judgements[:-1])
     config = RetrievalConfig(nli=NLIConfig(enabled=True))
     async with ingested(retrieval=config, components=Components(nli=nli)) as engine:
-        short = await engine.retrieve("asyncio", scope=ACME)
+        short = await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
         nli.script = lambda judgements: [
             j.model_copy(update={"hypothesis_ref": "other"}) for j in judgements
         ]
-        misaligned = await engine.retrieve("asyncio", scope=ACME)
+        misaligned = await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
     for result in (short, misaligned):
         assert _warning(result, WarningCode.STAGE_FAILED_DEGRADED).details == {
             "stage": "nli",
@@ -597,7 +635,7 @@ async def test_nli_misalignment_degrades_or_fails() -> None:
     strict = RetrievalConfig(nli=NLIConfig(enabled=True, on_error="fail"))
     async with ingested(retrieval=strict, components=Components(nli=nli)) as engine:
         with pytest.raises(ComponentContractError):
-            await engine.retrieve("asyncio", scope=ACME)
+            await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
 
 
 # consolidation and warnings ----------------------------------------------------------------
@@ -605,10 +643,10 @@ async def test_dense_channel_semantic_relations_and_query_vector_cache() -> None
     config = RetrievalConfig(consolidation=ConsolidationConfig(semantic_relations=True))
     embedding = HashEmbedding()
     async with ingested(retrieval=config, components=Components(embedding=embedding)) as engine:
-        first = await engine.retrieve("asyncio", scope=ACME)
+        first = await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
         cache = runtime(engine).pipeline._c.embedding_cache
         assert cache is not None
-        second = await engine.retrieve("asyncio", scope=ACME)
+        second = await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
     assert "index.dense" in first.snapshot.generations
     assert second.evidence == first.evidence
 
@@ -618,10 +656,10 @@ async def test_semantic_relations_without_embedder_and_without_cache() -> None:
         consolidation=ConsolidationConfig(semantic_relations=True), embedding_cache_size=0
     )
     async with ingested(retrieval=config) as engine:
-        assert (await engine.retrieve("asyncio", scope=ACME)).evidence
+        assert (await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))).evidence
     async with ingested(retrieval=config, components=Components(embedding=HashEmbedding())) as e:
         assert runtime(e).pipeline._c.embedding_cache is None
-        assert (await e.retrieve("asyncio", scope=ACME)).evidence
+        assert (await e.retrieve(RetrievalRequest(query="asyncio", scope=ACME))).evidence
 
 
 class _TruncatingConsolidator(HierarchicalConsolidator):
@@ -634,7 +672,7 @@ async def test_truncated_contradictions_are_reported() -> None:
     config = RetrievalConfig(consolidation=ConsolidationConfig(contradiction_overflow=0))
     components = Components(consolidator=_TruncatingConsolidator())
     async with ingested(retrieval=config, components=components) as engine:
-        result = await engine.retrieve("asyncio", scope=ACME)
+        result = await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
     warning = _warning(result, WarningCode.EVIDENCE_TRUNCATED_CONTRADICTIONS)
     assert warning.severity == Severity.INFO
     assert warning.details == {"evidence_ids": ["ev-omitted"]}
@@ -643,7 +681,7 @@ async def test_truncated_contradictions_are_reported() -> None:
 async def test_stale_counters_become_warnings(monkeypatch: pytest.MonkeyPatch) -> None:
     async with ingested() as engine:
         _patch_candidates(monkeypatch, engine, stale_kept=2, stale_dropped=1)
-        result = await engine.retrieve("asyncio", scope=ACME)
+        result = await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
     stale = [w for w in result.warnings if w.code == WarningCode.STALE_DOCUMENT_VERSION]
     assert [(w.severity, w.details) for w in stale] == [
         (Severity.WARNING, {"count": 2}),
@@ -655,13 +693,19 @@ async def test_stale_counters_become_warnings(monkeypatch: pytest.MonkeyPatch) -
 async def test_stale_versions_reach_results_when_allowed() -> None:
     lifecycle_free = IngestionConfig(index_wait=IndexWait.NONE)
     async with ingested(ingestion=lifecycle_free) as engine:
-        await engine.run_lifecycle_once(ACME)
-        await engine.ingest([text_doc("d1", "Python trio nurseries.")], scope=ACME)
+        await engine.run_lifecycle_once(LifecycleRoundRequest(scope=ACME))
+        await engine.ingest(
+            IngestionRequest(documents=[text_doc("d1", "Python trio nurseries.")], scope=ACME)
+        )
         # the new version is not indexed yet: only the old version's hits exist
         allowed = await engine.retrieve(
-            "coroutines", scope=ACME, config=RetrievalExecutionConfig(allow_stale_versions=True)
+            RetrievalRequest(
+                query="coroutines",
+                scope=ACME,
+                execution=RetrievalExecutionConfig(allow_stale_versions=True),
+            )
         )
-        denied = await engine.retrieve("coroutines", scope=ACME)
+        denied = await engine.retrieve(RetrievalRequest(query="coroutines", scope=ACME))
     assert allowed.evidence
     assert WarningCode.STALE_DOCUMENT_VERSION in _codes(allowed)
     assert denied.evidence == ()
@@ -676,9 +720,9 @@ async def test_log_content_includes_query() -> None:
         resources=EngineResources(resource_manager=shared_manager()),
     )
     async with engine:
-        await engine.ingest(DOCS, scope=ACME)
+        await engine.ingest(IngestionRequest(documents=DOCS, scope=ACME))
         assert runtime(engine).pipeline._c.log_content
-        assert (await engine.retrieve("asyncio", scope=ACME)).evidence
+        assert (await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))).evidence
 
 
 # graph and structure channels ---------------------------------------------------------------
@@ -711,8 +755,12 @@ CHANNELS = RetrievalConfig(
 async def test_graph_and_structure_channels_are_tenant_isolated() -> None:
     components = Components(graph_extractor=CapitalizedExtractor())
     async with opened(retrieval=CHANNELS, components=components) as engine:
-        await engine.ingest([_rich_doc("a1", "Python", lang="en")], scope=ACME)
-        await engine.ingest([_rich_doc("b1", "Python", lang="en")], scope=GLOBEX)
+        await engine.ingest(
+            IngestionRequest(documents=[_rich_doc("a1", "Python", lang="en")], scope=ACME)
+        )
+        await engine.ingest(
+            IngestionRequest(documents=[_rich_doc("b1", "Python", lang="en")], scope=GLOBEX)
+        )
         parts = runtime(engine).pipeline._c
         with pytest.raises(ConfigurationError, match="graph retriever"):
             RetrievalPipeline(dataclasses.replace(parts, graph_retriever=None))
@@ -723,12 +771,14 @@ async def test_graph_and_structure_channels_are_tenant_isolated() -> None:
             "all": RetrievalExecutionConfig(),
         }.items():
             results[name] = await engine.retrieve(
-                "Python loops",
-                scope=ACME,
-                config=execution.model_copy(update={"include_candidates": True}),
+                RetrievalRequest(
+                    query="Python loops",
+                    scope=ACME,
+                    execution=execution.model_copy(update={"include_candidates": True}),
+                )
             )
         filtered = await engine.retrieve(
-            "Python loops", scope=ACME, filters=Eq(field="lang", value="en")
+            RetrievalRequest(query="Python loops", scope=ACME, filters=Eq(field="lang", value="en"))
         )
     for name, result in results.items():
         assert result.evidence, name
@@ -738,6 +788,191 @@ async def test_graph_and_structure_channels_are_tenant_isolated() -> None:
     assert channels == {Channel.INDEX, Channel.GRAPH, Channel.STRUCTURE}
     post = _warning(filtered, WarningCode.FILTER_POST_APPLIED)
     assert post.details == {"methods": ["graph.graph", "structure.structure"]}
+
+
+def _manual(doc_id: str = "manual", *, team: str = "ops") -> DocumentInput:
+    return DocumentInput(
+        _id=doc_id,
+        metadata={"team": team},
+        representations=(
+            StructureRepresentation(
+                representation_id="s",
+                root=StructureNodeInput(
+                    title="Operations manual",
+                    text="Overview of operating the platform.",
+                    children=(
+                        StructureNodeInput(
+                            title="Failover",
+                            text="Promote the replica when the primary database fails.",
+                            children=(
+                                StructureNodeInput(
+                                    title="Checklist", text="Verify replication lag."
+                                ),
+                            ),
+                        ),
+                        StructureNodeInput(title="Backups", text="Nightly snapshots are kept."),
+                    ),
+                ),
+            ),
+        ),
+    )
+
+
+def _structure_only(**expansion: Any) -> RetrievalConfig:
+    return RetrievalConfig(
+        channels=ChannelsConfig(
+            index=IndexChannelConfig(enabled=False),
+            structure=StructureChannelConfig(enabled=True, **expansion),
+        )
+    )
+
+
+def _structure_hits(result: RetrievalResult) -> dict[str, Any]:
+    """Title of each candidate's node -> its structure hit."""
+    found = {}
+    for candidate in result.candidates or ():
+        for hit in candidate.hits:
+            if hit.method.channel == Channel.STRUCTURE:
+                found[(candidate.text or "").split("\n")[0]] = hit
+    return found
+
+
+PROMOTE = RetrievalExecutionConfig(include_candidates=True)
+
+
+@pytest.mark.structure
+async def test_structure_matches_are_not_expanded_by_default() -> None:
+    async with opened(retrieval=_structure_only()) as engine:
+        await engine.ingest(IngestionRequest(documents=[_manual()], scope=ACME))
+        result = await engine.retrieve(
+            RetrievalRequest(query="promote replica", scope=ACME, execution=PROMOTE)
+        )
+    hits = list(_structure_hits(result).values())
+    assert hits
+    assert all(detail.kind != "structure_expansion" for hit in hits for detail in hit.matched)
+
+
+@pytest.mark.structure
+async def test_structure_expansion_adds_parent_children_and_siblings_as_context() -> None:
+    config = _structure_only(expand=("parent", "children", "siblings"), expand_seeds=1)
+    async with opened(retrieval=config) as engine:
+        await engine.ingest(IngestionRequest(documents=[_manual()], scope=ACME))
+        result = await engine.retrieve(
+            RetrievalRequest(query="promote replica", scope=ACME, execution=PROMOTE)
+        )
+    hits = _structure_hits(result)
+    seed = next(hit for hit in hits.values() if hit.matched[0].kind != "structure_expansion")
+    relations = {
+        detail.matched: hit
+        for hit in hits.values()
+        for detail in hit.matched
+        if detail.kind == "structure_expansion"
+    }
+    assert set(relations) == {"parent", "children", "siblings"}
+    for hit in relations.values():
+        assert hit.matched[0].details == {"seed_object_id": seed.object_ref.object_id}
+        assert hit.raw_score < seed.raw_score
+        assert hit.rank > seed.rank
+        assert hit.object_ref.generation_id == seed.object_ref.generation_id
+    assert {s.document_id for e in result.evidence for s in e.sources} == {"manual"}
+
+
+@pytest.mark.structure
+async def test_structure_expansion_respects_filters_and_tenants() -> None:
+    config = _structure_only(expand=("parent", "children", "siblings"))
+    async with opened(retrieval=config) as engine:
+        await engine.ingest(IngestionRequest(documents=[_manual(team="ops")], scope=ACME))
+        await engine.ingest(
+            IngestionRequest(documents=[_manual("other", team="ops")], scope=GLOBEX)
+        )
+        hidden = await engine.retrieve(
+            RetrievalRequest(
+                query="promote replica",
+                scope=ACME,
+                filters=Eq(field="team", value="finance"),
+                execution=PROMOTE,
+            )
+        )
+        isolated = await engine.retrieve(
+            RetrievalRequest(query="promote replica", scope=ACME, execution=PROMOTE)
+        )
+    assert not hidden.evidence
+    assert not hidden.candidates
+    assert {s.document_id for e in isolated.evidence for s in e.sources} == {"manual"}
+    assert any(
+        detail.kind == "structure_expansion"
+        for hit in _structure_hits(isolated).values()
+        for detail in hit.matched
+    )
+
+
+@pytest.mark.structure
+async def test_failed_structure_expansion_keeps_matches_and_warns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with opened(retrieval=_structure_only(expand=("parent",))) as engine:
+        await engine.ingest(IngestionRequest(documents=[_manual()], scope=ACME))
+
+        async def broken(*_: Any) -> list[str]:
+            raise RuntimeError("navigation down")
+
+        monkeypatch.setattr(unit(engine, "structure.structure").backend, "navigate", broken)
+        result = await engine.retrieve(
+            RetrievalRequest(query="promote replica", scope=ACME, execution=PROMOTE)
+        )
+    assert _structure_hits(result)
+    warning = _warning(result, WarningCode.STAGE_FAILED_DEGRADED)
+    assert warning.details == {"error_type": "RuntimeError"}
+    assert warning.method == "structure"
+
+
+@pytest.mark.structure
+async def test_structure_expansion_is_capped_and_never_repeats_a_node() -> None:
+    # "path" re-reaches the parent that "parent" already added; the cap stops at two.
+    config = _structure_only(expand=("parent", "path", "siblings"), max_expanded=2)
+    async with opened(retrieval=config) as engine:
+        await engine.ingest(IngestionRequest(documents=[_manual()], scope=ACME))
+        result = await engine.retrieve(
+            RetrievalRequest(query="replication lag", scope=ACME, execution=PROMOTE)
+        )
+    expansions = [
+        hit.object_ref.object_id
+        for hit in _structure_hits(result).values()
+        if hit.matched[0].kind == "structure_expansion"
+    ]
+    assert len(expansions) == 2
+    assert len(set(expansions)) == 2
+
+
+@pytest.mark.structure
+async def test_structure_expansion_of_rank_only_matches_has_no_scores(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with opened(retrieval=_structure_only(expand=("parent",))) as engine:
+        await engine.ingest(IngestionRequest(documents=[_manual()], scope=ACME))
+        backend = unit(engine, "structure.structure").backend
+        search = backend.search
+
+        async def rank_only(*args: Any, **kwargs: Any) -> Any:
+            hits = await search(*args, **kwargs)
+            return [hit.model_copy(update={"raw_score": None}) for hit in hits]
+
+        monkeypatch.setattr(backend, "search", rank_only)
+        result = await engine.retrieve(
+            RetrievalRequest(query="promote replica", scope=ACME, execution=PROMOTE)
+        )
+    hits = list(_structure_hits(result).values())
+    expansions = [hit for hit in hits if hit.matched[0].kind == "structure_expansion"]
+    assert expansions
+    assert all(hit.raw_score is None for hit in hits)
+    assert min(hit.rank for hit in expansions) > max(
+        hit.rank for hit in hits if hit not in expansions
+    )
+
+
+def test_structure_expansion_relations_must_be_unique() -> None:
+    with pytest.raises(PydanticValidationError, match="unique"):
+        StructureChannelConfig(expand=("parent", "parent"))
 
 
 class _NarrowSparse(BM25sIndex):
@@ -779,14 +1014,18 @@ async def test_post_filtered_methods_over_fetch_and_report_underfetch() -> None:
     docs.append(text_doc("hit", "alpha alpha alpha report", team="a"))
     docs.append(chunks_doc("long", *(f"gamma {i}" for i in range(5)), team="c"))
     async with opened(retrieval=config, components=Components(sparse_index=sparse)) as engine:
-        await engine.ingest(docs, scope=ACME)
+        await engine.ingest(IngestionRequest(documents=docs, scope=ACME))
         assert max(sparse.batches) <= 2  # incremental writes honour max_batch
-        await engine.delete(["long"], scope=ACME)
+        await engine.delete(DeleteRequest(document_ids=["long"], scope=ACME))
         assert sparse.removed
         assert max(sparse.removed) <= 2
         assert sum(sparse.removed) >= 5
-        found = await engine.retrieve("alpha", scope=ACME, filters=Eq(field="team", value="a"))
-        rare = await engine.retrieve("report", scope=ACME, filters=Eq(field="team", value="z"))
+        found = await engine.retrieve(
+            RetrievalRequest(query="alpha", scope=ACME, filters=Eq(field="team", value="a"))
+        )
+        rare = await engine.retrieve(
+            RetrievalRequest(query="report", scope=ACME, filters=Eq(field="team", value="z"))
+        )
         health = await engine.health()
     # the best hit is the only team "a" document; over-fetching (2 x 2) still finds it
     assert [s.document_id for e in found.evidence for s in e.sources] == ["hit"]
@@ -815,12 +1054,12 @@ async def test_graph_depth_beyond_the_store_is_rejected_at_initialize() -> None:
 async def test_claims_and_fuzzy_matches_follow_configured_limits() -> None:
     claims = [f"claim {i}" for i in range(40)]
     async with opened() as engine:
-        await engine.ingest([text_doc("a", "claims text")], scope=ACME)
+        await engine.ingest(IngestionRequest(documents=[text_doc("a", "claims text")], scope=ACME))
         with pytest.raises(ValidationError, match="claims"):
-            await engine.retrieve("claims", scope=ACME, claims=claims)
+            await engine.retrieve(RetrievalRequest(query="claims", scope=ACME, claims=claims))
     async with opened(limits=EngineLimits(max_claims=64)) as engine:
-        await engine.ingest([text_doc("a", "claims text")], scope=ACME)
-        await engine.retrieve("claims", scope=ACME, claims=claims)
+        await engine.ingest(IngestionRequest(documents=[text_doc("a", "claims text")], scope=ACME))
+        await engine.retrieve(RetrievalRequest(query="claims", scope=ACME, claims=claims))
 
     docs = [text_doc(f"d{c}", f"retrieva{c}") for c in "bcdefg"]
     found: dict[int, int] = {}
@@ -835,8 +1074,10 @@ async def test_claims_and_fuzzy_matches_follow_configured_limits() -> None:
             )
         )
         async with opened(retrieval=fuzzy_only) as engine:
-            await engine.ingest(docs, scope=ACME)
-            result = await engine.retrieve("retrievax", scope=ACME, top_k=10)
+            await engine.ingest(IngestionRequest(documents=docs, scope=ACME))
+            result = await engine.retrieve(
+                RetrievalRequest(query="retrievax", scope=ACME, top_k=10)
+            )
             found[kept] = len(result.evidence)
     assert found[1] == 1
     assert found[10] == len(docs)

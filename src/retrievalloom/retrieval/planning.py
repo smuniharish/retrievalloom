@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
     from retrievalloom.config import MethodConfig, RetrievalConfig, TenantPolicy
     from retrievalloom.contracts.evidence import FusionABC
-    from retrievalloom.domain.retrieval import RetrievalExecutionConfig, RetrievalRequest
+    from retrievalloom.domain.retrieval import ResolvedRetrievalRequest, RetrievalExecutionConfig
     from retrievalloom.lifecycle.units import IndexUnit
 
 GRAPH_UNIT = "graph.graph"
@@ -63,7 +63,7 @@ class ExecutionPlan:
 
 
 def validate_request(
-    request: RetrievalRequest, config: RetrievalConfig, *, max_claims: int
+    request: ResolvedRetrievalRequest, config: RetrievalConfig, *, max_claims: int
 ) -> None:
     """Check request bounds that the model cannot know.
 
@@ -205,7 +205,7 @@ class _Planner:
 
 
 def resolve_plan(
-    request: RetrievalRequest,
+    request: ResolvedRetrievalRequest,
     config: RetrievalConfig,
     units: Mapping[str, IndexUnit],
     *,

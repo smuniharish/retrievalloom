@@ -19,9 +19,17 @@ from alembic.script import ScriptDirectory
 
 from retrievalloom import (
     Components,
+    DeleteRequest,
     DocumentInput,
+    IngestionRequest,
     LifecycleConfig,
+    LifecycleRoundRequest,
+    PurgeRequest,
+    RebuildRequest,
+    RetrievalRequest,
     Scope,
+    StatusRequest,
+    TaskWaitRequest,
     TextRepresentation,
 )
 from retrievalloom.domain.base import utc_now
@@ -367,7 +375,8 @@ async def test_driver_errors_are_translated(migrated: PostgresMetadataStore) -> 
         async with migrated.transaction(SCOPE, write=False) as tx:
             await tx.list_documents("sk_00000000000000000000000000000000")
     assert DSN is not None
-    wrong = PostgresMetadataStore(DSN.replace("rl:rl@", "rl:wrong@", 1))
+    bad_password = sa.make_url(DSN).set(password=f"wrong-{uuid.uuid4().hex}")
+    wrong = PostgresMetadataStore(bad_password.render_as_string(hide_password=False))
     unreachable = PostgresMetadataStore(
         "postgresql://rl:rl@127.0.0.1:1/rl", connect_args={"timeout": 2}
     )
@@ -412,7 +421,7 @@ def engine_on(schema: str, **lifecycle: Any) -> RetrievalEngine:
 
 async def found(engine: RetrievalEngine, query: str, scope: Scope = SCOPE) -> set[str]:
     """Document ids retrieved for ``query``."""
-    result = await engine.retrieve(query, scope=scope, top_k=50)
+    result = await engine.retrieve(RetrievalRequest(query=query, scope=scope, top_k=50))
     assert result.status is ResultStatus.COMPLETE
     return {source.document_id for item in result.evidence for source in item.sources}
 
@@ -422,29 +431,41 @@ async def test_engine_end_to_end_on_postgres(schema: str) -> None:
     engine = engine_on(schema, **lifecycle)
     async with engine:
         report = await engine.ingest(
-            [
-                text_doc("alpha", "Postgres stores the metadata of many engines"),
-                text_doc("beta", "Advisory locks serialise writers of one scope"),
-                text_doc("gamma", "Readers use repeatable read snapshots"),
-            ],
-            scope=SCOPE,
+            IngestionRequest(
+                documents=[
+                    text_doc("alpha", "Postgres stores the metadata of many engines"),
+                    text_doc("beta", "Advisory locks serialise writers of one scope"),
+                    text_doc("gamma", "Readers use repeatable read snapshots"),
+                ],
+                scope=SCOPE,
+            )
         )
         assert not report.warnings
         assert "alpha" in await found(engine, "metadata engines")
-        await engine.ingest([text_doc("beta", "Advisory locks, revised twice")], scope=SCOPE)
-        await engine.ingest([text_doc("beta", "Advisory locks, revised thrice")], scope=SCOPE)
-        deleted = await engine.delete(["gamma"], scope=SCOPE)
+        await engine.ingest(
+            IngestionRequest(
+                documents=[text_doc("beta", "Advisory locks, revised twice")], scope=SCOPE
+            )
+        )
+        await engine.ingest(
+            IngestionRequest(
+                documents=[text_doc("beta", "Advisory locks, revised thrice")], scope=SCOPE
+            )
+        )
+        deleted = await engine.delete(DeleteRequest(document_ids=["gamma"], scope=SCOPE))
         assert deleted.deleted == ("gamma",)
         assert "gamma" not in await found(engine, "repeatable read snapshots")
-        purged = await engine.purge(["alpha"], scope=SCOPE)
+        purged = await engine.purge(PurgeRequest(document_ids=["alpha"], scope=SCOPE))
         assert purged.purged == ("alpha",)
         assert "alpha" not in await found(engine, "metadata engines")
-        await engine.run_lifecycle_once(SCOPE)  # retention: tombstones, versions, events
-        task = await engine.rebuild(scope=SCOPE, channel="index")
-        result = await engine.wait_for(task, timeout=60)
+        await engine.run_lifecycle_once(
+            LifecycleRoundRequest(scope=SCOPE)
+        )  # retention: tombstones, versions, events
+        task = await engine.rebuild(RebuildRequest(scope=SCOPE, channel="index"))
+        result = await engine.wait_for(TaskWaitRequest(task=task, timeout=60))
         assert result.state is TaskState.SUCCEEDED
         assert "beta" in await found(engine, "advisory locks revised")
-        status = await engine.status(scope=SCOPE)
+        status = await engine.status(StatusRequest(scope=SCOPE))
         assert (status.documents_active, status.documents_deleted) == (1, 0)
     inspector = store(schema)
     await inspector.initialize()
@@ -479,20 +500,24 @@ async def test_engines_share_one_store_concurrently(schema: str) -> None:
                     for n in range(3)
                 ]
                 shared = text_doc("shared", f"shared text from engine {index} round {round_}")
-                report = await engine.ingest([*own, shared], scope=scope)
+                report = await engine.ingest(
+                    IngestionRequest(documents=[*own, shared], scope=scope)
+                )
                 versions.extend(
                     item.version or 0 for item in report.documents if item.document_id == "shared"
                 )
                 if round_ % 2:
-                    await engine.delete([f"e{index}-r{round_}-0"], scope=scope)
-                await engine.run_lifecycle_once()
+                    await engine.delete(
+                        DeleteRequest(document_ids=[f"e{index}-r{round_}-0"], scope=scope)
+                    )
+                await engine.run_lifecycle_once(LifecycleRoundRequest())
             return versions
 
         results = await asyncio.gather(
             *(work(index, engine) for index, engine in enumerate(engines))
         )
         for engine in engines:
-            await engine.run_lifecycle_once()
+            await engine.run_lifecycle_once(LifecycleRoundRequest())
 
         # No lost update: every write of "shared" in SCOPE got its own version.
         shared_versions = sorted(version for versions in results for version in versions[0::2])
@@ -500,7 +525,7 @@ async def test_engines_share_one_store_concurrently(schema: str) -> None:
         expected = {SCOPE: (3 * 2 * 3 + 1, 0), scopes[1]: (3 * 2 * 3 + 1 - 6, 6)}
         for engine in engines:
             for scope, counts in expected.items():
-                status = await engine.status(scope=scope)
+                status = await engine.status(StatusRequest(scope=scope))
                 assert (status.documents_active, status.documents_deleted) == counts
                 active = [g for g in status.generations if g.state is GenerationState.ACTIVE]
                 assert len({g.method for g in active}) == len(active)  # one active per unit
@@ -582,7 +607,9 @@ async def found_by(engine: RetrievalEngine, query: str) -> dict[str, set[str]]:
     """Document ids retrieved for ``query`` by each in-memory method on its own."""
     hits: dict[str, set[str]] = {}
     for method, config in ONLY.items():
-        result = await engine.retrieve(query, scope=SCOPE, top_k=50, config=config)
+        result = await engine.retrieve(
+            RetrievalRequest(query=query, scope=SCOPE, top_k=50, execution=config)
+        )
         hits[method] = {source.document_id for item in result.evidence for source in item.sources}
     return hits
 
@@ -643,13 +670,15 @@ async def test_purge_evicts_from_other_engines_in_memory_indexes(schema: str) ->
     query = "confidential salary spreadsheet"
     async with purger, foreground, background:
         await purger.ingest(
-            [
-                keyword_doc("secret", "confidential salary spreadsheet of the board", "salary"),
-                keyword_doc("keep", "public holiday spreadsheet", "spreadsheet"),
-            ],
-            scope=SCOPE,
+            IngestionRequest(
+                documents=[
+                    keyword_doc("secret", "confidential salary spreadsheet of the board", "salary"),
+                    keyword_doc("keep", "public holiday spreadsheet", "spreadsheet"),
+                ],
+                scope=SCOPE,
+            )
         )
-        await foreground.run_lifecycle_once()
+        await foreground.run_lifecycle_once(LifecycleRoundRequest())
 
         async def everyone_serves_secret() -> bool:
             for engine in (purger, foreground, background):
@@ -664,7 +693,7 @@ async def test_purge_evicts_from_other_engines_in_memory_indexes(schema: str) ->
         for engine in (purger, foreground, background):
             assert all(held(engine, secret_ids).values())  # every in-memory method holds it
 
-        report = await purger.purge(["secret"], scope=SCOPE)
+        report = await purger.purge(PurgeRequest(document_ids=["secret"], scope=SCOPE))
         assert report.purged == ("secret",)
         assert not any(held(purger, secret_ids).values())
         assert all(held(foreground, secret_ids).values())  # until its next lifecycle call
@@ -674,7 +703,9 @@ async def test_purge_evicts_from_other_engines_in_memory_indexes(schema: str) ->
 
         latency = await eventually(background_evicted, limit=10.0)
         assert latency < 5.0  # one poll interval plus the round, with ample slack
-        await foreground.run_lifecycle_once()  # the foreground mode evicts on lifecycle calls
+        await foreground.run_lifecycle_once(
+            LifecycleRoundRequest()
+        )  # the foreground mode evicts on lifecycle calls
         assert not any(held(foreground, secret_ids).values())
         for engine in (purger, foreground, background):
             hits = await found_by(engine, query)

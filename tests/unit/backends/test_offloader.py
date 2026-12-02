@@ -28,8 +28,8 @@ class FakeManager:
         self.requirements: list[Any] = []
         self.released: list[Any] = []
 
-    async def reserve(self, requirements: Any, **_: Any) -> Any:
-        self.requirements.append(requirements)
+    async def reserve(self, request: Any) -> Any:
+        self.requirements.append(request.requirements)
         action = self.script.pop(0) if self.script else "grant"
         if action == "reject":
             raise ResourceError("no capacity")
@@ -344,17 +344,63 @@ async def test_close_drains_running_jobs_and_pending_releases(
 
 async def test_close_gives_up_after_shutdown_timeout(executor: ThreadPoolExecutor) -> None:
     gate = threading.Event()
-    offloader = await started(executor=executor, shutdown_timeout=0.05)
+    manager = FakeManager()
+    offloader = await started(fake(manager), executor=executor, shutdown_timeout=0.05)
     caller = asyncio.create_task(offloader.run(WorkloadKind.HASHING, gate.wait, 5))
     await eventually(lambda: offloader.outstanding == 1)
     began = time.monotonic()
     await offloader.close()
     assert time.monotonic() - began < 1.0
     assert offloader.outstanding == 1
+    assert manager.released == []  # the thread still consumes its lease
+    gate.set()
+    assert await caller is True
+    # the application-owned manager gets the lease back exactly once
+    await eventually(lambda: offloader.outstanding == 0 and manager.released == ["lease-1"])
+    await asyncio.sleep(0.01)
+    assert manager.released == ["lease-1"]
+
+
+async def test_worker_finishing_after_close_skips_the_closed_owned_manager() -> None:
+    gate = threading.Event()
+    offloader = Offloader(OffloaderConfig(max_workers=1, shutdown_timeout=0.05))
+    await offloader.start()
+    manager = offloader.resource_manager
+    assert manager is not None
+    released: list[Any] = []
+    original = manager.release
+
+    async def release(lease: Any) -> None:
+        released.append(lease)
+        await original(lease)
+
+    manager.release = release  # type: ignore[method-assign]
+    caller = asyncio.create_task(offloader.run(WorkloadKind.HASHING, gate.wait, 5))
+    await eventually(lambda: offloader.outstanding == 1)
+    await offloader.close()
     gate.set()
     assert await caller is True
     await eventually(lambda: offloader.outstanding == 0)
-    await asyncio.sleep(0.01)  # let the lease release task finish
+    await asyncio.sleep(0.01)
+    assert released == []  # closing the owned manager already discarded the lease
+
+
+async def test_lease_release_failure_is_logged_not_raised(
+    executor: ThreadPoolExecutor, caplog: pytest.LogCaptureFixture
+) -> None:
+    manager = FakeManager()
+
+    async def broken(lease: Any) -> None:
+        raise RuntimeError("manager unavailable")
+
+    manager.release = broken  # type: ignore[method-assign]
+    offloader = await started(fake(manager), executor=executor)
+    try:
+        assert await offloader.run(WorkloadKind.HASHING, int, "7") == 7
+        await eventually(lambda: offloader.outstanding == 0)
+    finally:
+        await offloader.close()
+    assert "offloader.lease_release_failed" in caplog.text
 
 
 async def test_event_loop_stays_responsive_during_blocking_job() -> None:
@@ -456,8 +502,9 @@ async def test_cancel_while_waiting_for_a_cpu_slot_frees_the_tenant_slot() -> No
 def test_workload_limits_must_be_positive() -> None:
     with pytest.raises(ValueError, match="greater than or equal to 1"):
         OffloaderConfig(workload_limits={WorkloadKind.RERANK: 0})
+    untrusted: dict[str, object] = {"max_cpu_jobs": 0}
     with pytest.raises(ValueError, match="greater than or equal to 1"):
-        OffloaderConfig.model_validate({"max_cpu_jobs": 0})
+        OffloaderConfig.model_validate(untrusted)
 
 
 class BrokenSizing(FakeManager):

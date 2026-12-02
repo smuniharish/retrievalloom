@@ -1,14 +1,11 @@
-"""Long structured documents: a policy manual searched by section, with near-duplicate merging.
+"""Long structured documents: a policy manual searched by section.
 
 Policies, manuals and contracts are long and hierarchical; answers live in one section and
 readers need the section path ("Expenses > Submitting receipts") to trust them. The
 application passes the manual's outline as a ``structure`` representation; the structure
 channel (TreeSearch) ranks sections by title and text, while the index channel searches
-the same corpus lexically. Two application components shape the final evidence:
+the same corpus lexically. An application component shapes the final evidence:
 
-- ``NearDuplicateDeduplicator`` (``DeduplicatorABC``) merges candidates whose text is
-  almost identical, e.g. an intranet FAQ that copied a policy paragraph. The merged
-  evidence keeps both sources, so the answer cites the policy *and* the FAQ;
 - ``DocumentDiversityConsolidator`` (``EvidenceConsolidatorABC``) caps how many items one
   document contributes, so a long manual cannot crowd out every other source.
 
@@ -23,15 +20,18 @@ import asyncio
 from typing import Any
 
 from _shared import load, quiet_logs
-from adapters import DocumentDiversityConsolidator, NearDuplicateDeduplicator, StemmingTokenizer
+from adapters import DocumentDiversityConsolidator, StemmingTokenizer
 
 from retrievalloom import (
     ChannelsConfig,
     Components,
     DocumentInput,
+    EngineConfig,
+    IngestionRequest,
     LifecycleConfig,
     RerankingConfig,
     RetrievalConfig,
+    RetrievalRequest,
     Scope,
     SourceDescriptor,
     StructureChannelConfig,
@@ -81,7 +81,7 @@ def corpus() -> list[DocumentInput]:
 
 
 def location(item: Any) -> str:
-    """Every cited place: document id plus section path (merged duplicates cite several)."""
+    """Every cited place: document id plus section path."""
     places = {
         f"{source.document_id}: {' > '.join(source.section_path) or '(whole text)'}"
         for source in item.sources
@@ -92,26 +92,27 @@ def location(item: Any) -> str:
 async def main() -> None:
     quiet_logs()
     engine = create_retrieval_engine(
-        retrieval=RetrievalConfig(
-            channels=ChannelsConfig(structure=StructureChannelConfig(enabled=True)),
-            reranking=RerankingConfig(enabled=False),
+        EngineConfig(
+            retrieval=RetrievalConfig(
+                channels=ChannelsConfig(structure=StructureChannelConfig(enabled=True)),
+                reranking=RerankingConfig(enabled=False),
+            ),
+            lifecycle=LifecycleConfig(background=False),
         ),
         components=Components(
             tokenizer=StemmingTokenizer(),
-            deduplicator=NearDuplicateDeduplicator(threshold=0.7),
             consolidator=DocumentDiversityConsolidator(max_per_document=2),
         ),
-        lifecycle=LifecycleConfig(background=False),
     )
     async with engine:
-        await engine.ingest(corpus(), scope=SCOPE)
+        await engine.ingest(IngestionRequest(documents=corpus(), scope=SCOPE))
         for question in (
             "When do I have to submit my receipt?",
             "hotel price limit per night in Europe",
             "Can I fly business class?",
             "security briefing for risky trips",
         ):
-            result = await engine.retrieve(question, scope=SCOPE, top_k=3)
+            result = await engine.retrieve(RetrievalRequest(query=question, scope=SCOPE, top_k=3))
             print(f"Q: {question}")
             for rank, item in enumerate(result.evidence, start=1):
                 channels = sorted({hit.method.channel.value for hit in item.provenance.hits})

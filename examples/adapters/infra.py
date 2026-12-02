@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from retrievalloom.domain.filters import FilterExpression
     from retrievalloom.domain.inputs import Scope
     from retrievalloom.domain.reports import IngestReport
-    from retrievalloom.domain.retrieval import RetrievalRequest, RetrievalResult
+    from retrievalloom.domain.retrieval import ResolvedRetrievalRequest, RetrievalResult
     from retrievalloom.runtime.offloader import Offloader
 
 
@@ -253,7 +253,9 @@ class JsonlProvenanceRecorder(ProvenanceRecorderABC):
         record["at"] = datetime.now(UTC).isoformat()
         await self._offloader.run(WorkloadKind.IO_RETRIEVAL, self._append, record)
 
-    async def record_retrieval(self, request: RetrievalRequest, result: RetrievalResult) -> None:
+    async def record_retrieval(
+        self, request: ResolvedRetrievalRequest, result: RetrievalResult
+    ) -> None:
         """One line per retrieval with the returned evidence and source versions."""
         await self._write(
             {

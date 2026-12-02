@@ -25,10 +25,13 @@ from retrievalloom import (
     DocumentInput,
     IndexWait,
     IngestionConfig,
+    IngestionRequest,
     LifecycleConfig,
     RerankingConfig,
     RetrievalConfig,
+    RetrievalRequest,
     Scope,
+    StatusRequest,
     TextRepresentation,
 )
 from retrievalloom.domain.retrieval import ResultStatus
@@ -140,7 +143,7 @@ async def _dense_coverage(
 ) -> dict[str, int]:
     deadline = time.monotonic() + RECOVERY_BOUND
     while True:
-        counts = (await engine.status(scope=SCOPE)).coverage.get("index.dense", {})
+        counts = (await engine.status(StatusRequest(scope=SCOPE))).coverage.get("index.dense", {})
         if done(counts):
             return counts
         assert time.monotonic() < deadline, counts
@@ -184,11 +187,11 @@ async def test_dense_coverage_recovers_after_qdrant_outage(
             ingestion=IngestionConfig(index_wait=IndexWait.NONE),
             lifecycle=lifecycle,
         ) as engine:
-            await engine.ingest(_docs("base"), scope=SCOPE)
+            await engine.ingest(IngestionRequest(documents=_docs("base"), scope=SCOPE))
             await _dense_coverage(engine, lambda counts: counts == {"ready": 5})
 
             await container.stop()
-            await engine.ingest(_docs("outage"), scope=SCOPE)
+            await engine.ingest(IngestionRequest(documents=_docs("outage"), scope=SCOPE))
             failed = await _dense_coverage(engine, lambda counts: counts.get("failed", 0) == 5)
             assert failed == {"ready": 5, "failed": 5}
 
@@ -196,7 +199,9 @@ async def test_dense_coverage_recovers_after_qdrant_outage(
             await _qdrant_ready(url)
             # No backfill: the lifecycle re-queues the retryable failures by itself.
             await _dense_coverage(engine, lambda counts: counts == {"ready": 10})
-            result = await engine.retrieve("outageword", scope=SCOPE, top_k=10)
+            result = await engine.retrieve(
+                RetrievalRequest(query="outageword", scope=SCOPE, top_k=10)
+            )
             assert result.status is ResultStatus.COMPLETE, result.warnings
             dense = {
                 source.document_id

@@ -22,8 +22,8 @@ Pick the scenario closest to your application:
 | [Multi-tenant SaaS](multi-tenant-saas.md) | One engine, many customers | Tenants and collections, a role-based access policy that denies cross-tenant access, quotas, a JSONL audit log | base install |
 | [Document lifecycle](document-lifecycle.md) | Operating a corpus | Updates, deletes, `purge`, adding semantic search later with `backfill`, `rebuild` after a model change, status, health | models, pgvector |
 | [Knowledge graph](knowledge-graph.md) | Platform/ops Q&A | Entity extraction and alias normalization, graph channel on Neo4j (or LadybugDB), graph + index fusion | `graph` extra; Neo4j optional |
-| [Policy manual](policy-manual.md) | Long structured documents | Structure channel over a sectioned policy, custom deduplicator and consolidator | `structure` extra |
-| [Fact checking](fact-checking.md) | Claim verification | `retrieve(..., claims=[...])`, cross-encoder relevance, NLI verdicts, contradictions | models |
+| [Policy manual](policy-manual.md) | Long structured documents | Structure channel over a sectioned policy and a custom consolidator | `structure` extra |
+| [Fact checking](fact-checking.md) | Claim verification | `RetrievalRequest(..., claims=[...])`, cross-encoder relevance, NLI verdicts, contradictions | models |
 | [HTTP service](http-service.md) | Retrieval as a service | FastAPI app with engine lifespan, `/ingest`, `/retrieve`, `/status`, `/health`, error mapping, Postman collection | `examples` group |
 | [Observability with Jaeger](observability-jaeger.md) | Tracing in production | agxai `OpenTelemetryObservability`, OTLP export to Jaeger, trace ids in structlog | Jaeger optional |
 | [Durable restart](durable-restart.md) | Restarts and deploys | `data_dir` SQLite metadata + Qdrant vectors and learned-sparse index reused across processes | models, Qdrant |

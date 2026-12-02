@@ -4,7 +4,7 @@ A support-quality bot checks statements before they are sent to customers ("Does
 support PAC files?"). For every claim the engine retrieves candidate passages, reranks them
 with ``BgeCrossEncoderReranker`` and lets ``UltraBertNLI`` (``NLIABC``, local
 ``models/UltraBERT-150M-nli``) judge each passage against the claim
-(``retrieve(..., claims=[...])``). Every candidate carries one judgement per claim
+(``RetrievalRequest(..., claims=[...])``). Every candidate carries one judgement per claim
 (``hypothesis_ref="claim:0"``); evidence items summarise them in ``nli_summary``, and
 selection is contradiction-closed: an item contradicting a selected one is returned even
 beyond ``top_k`` and linked through ``linked_evidence_ids``.
@@ -26,10 +26,13 @@ from adapters import BgeCrossEncoderReranker, UltraBertNLI
 from retrievalloom import (
     Components,
     DocumentInput,
+    EngineConfig,
+    IngestionRequest,
     LifecycleConfig,
     NLIConfig,
     RetrievalConfig,
     RetrievalExecutionConfig,
+    RetrievalRequest,
     Scope,
     TextRepresentation,
     create_retrieval_engine,
@@ -59,29 +62,35 @@ async def main() -> None:
     models = settings["MODELS_DIR"]
     data = load("claims.json")
     engine = create_retrieval_engine(
-        retrieval=RetrievalConfig(nli=NLIConfig(enabled=True, nli_k=4), request_timeout=300.0),
+        EngineConfig(
+            retrieval=RetrievalConfig(nli=NLIConfig(enabled=True, nli_k=4), request_timeout=300.0),
+            lifecycle=LifecycleConfig(background=False),
+        ),
         components=Components(
             reranker=BgeCrossEncoderReranker(f"{models}/bge-reranker-v2-m3", normalize=True),
             nli=UltraBertNLI(f"{models}/UltraBERT-150M-nli"),
         ),
-        lifecycle=LifecycleConfig(background=False),
     )
     async with engine:
         await engine.ingest(
-            [
-                DocumentInput(
-                    _id=source["id"],
-                    metadata={"kind": source["kind"]},
-                    representations=(TextRepresentation(text=source["text"]),),
-                )
-                for source in data["sources"]
-            ],
-            scope=SCOPE,
+            IngestionRequest(
+                documents=[
+                    DocumentInput(
+                        _id=source["id"],
+                        metadata={"kind": source["kind"]},
+                        representations=(TextRepresentation(text=source["text"]),),
+                    )
+                    for source in data["sources"]
+                ],
+                scope=SCOPE,
+            )
         )
         config = RetrievalExecutionConfig(include_candidates=True)
         for claim in data["claims"]:
             result = await engine.retrieve(
-                claim, scope=SCOPE, top_k=2, claims=[claim], config=config
+                RetrievalRequest(
+                    query=claim, scope=SCOPE, top_k=2, claims=[claim], execution=config
+                )
             )
             supporting: list[str] = []
             contradicting: list[str] = []

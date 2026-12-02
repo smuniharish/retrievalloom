@@ -6,7 +6,7 @@ background, and retrieval results identify when a method is not ready.
 
 ## Readiness
 
-`engine.status(scope=...)` reports readiness for each configured method.
+`engine.status(StatusRequest(scope=...))` reports readiness for each configured method.
 Documents may be pending, ready, failed, deleted or not applicable to a
 method. Retrieval reports incomplete coverage with warnings rather than
 presenting it as a complete search.

@@ -324,8 +324,8 @@ class RetrievalExecutionConfig(FrozenModel):
     allow_stale_versions: bool | None = None
 
 
-class RetrievalRequest(VersionedModel):
-    """Validated retrieval request."""
+class ResolvedRetrievalRequest(VersionedModel):
+    """A retrieval request after engine defaults are applied (what recorders receive)."""
 
     request_id: str
     scope: Scope
@@ -337,7 +337,7 @@ class RetrievalRequest(VersionedModel):
     execution: RetrievalExecutionConfig = Field(default_factory=RetrievalExecutionConfig)
 
     @model_validator(mode="after")
-    def _check_query(self) -> RetrievalRequest:
+    def _check_query(self) -> ResolvedRetrievalRequest:
         if not self.query.strip():
             raise ValueError("query must not be blank")
         return self

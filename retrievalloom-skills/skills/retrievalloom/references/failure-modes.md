@@ -8,9 +8,9 @@ input errors always raise.
 ## Read the result status
 
 ```python
-from retrievalloom import ResultStatus, Severity
+from retrievalloom import RetrievalRequest, ResultStatus, Severity
 
-result = await engine.retrieve(query, scope=scope)
+result = await engine.retrieve(RetrievalRequest(query=query, scope=scope))
 if result.status is ResultStatus.EMPTY:
     ...  # nothing matched: say so, do not invent an answer
 elif result.status is ResultStatus.PARTIAL:

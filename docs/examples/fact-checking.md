@@ -7,7 +7,7 @@ claim and which contradict it.
 
 ## How it works
 
-- **Candidates.** `retrieve(query, claims=[claim])` retrieves candidates for the claim.
+- **Candidates.** `RetrievalRequest(query=query, claims=[claim], ...)` retrieves candidates for the claim.
   `BgeCrossEncoderReranker` (normalized to 0..1) scores their relevance.
 - **NLI.** `UltraBertNLI` (a custom `NLIABC` over `models/UltraBERT-150M-nli`) judges the
   `nli_k=4` best candidates against the claim. Each judgment has

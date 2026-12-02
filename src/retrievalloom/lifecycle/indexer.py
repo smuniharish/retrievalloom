@@ -77,6 +77,50 @@ class ReaderTracker:
         self._lease_ttl = timedelta(seconds=lease_ttl)
         self._clock = clock
         self._leased_until: dict[str, datetime] = {}
+        self._pins: dict[int, tuple[str, int | None]] = {}
+        self._next_pin = 0
+        self._pins_changed = asyncio.Event()
+
+    # snapshot pins --------------------------------------------------------------------
+    def open_pin(self, scope_key: str) -> int:
+        """Pin a snapshot about to be captured in ``scope_key``; returns the pin token.
+
+        The pin is opened before the commit sequence is read, so a removal committed
+        concurrently waits for it until :meth:`set_pin_seq` records the sequence.
+        """
+        self._next_pin += 1
+        self._pins[self._next_pin] = (scope_key, None)
+        return self._next_pin
+
+    def set_pin_seq(self, token: int, seq: int) -> None:
+        """Record the commit sequence the pinned snapshot reads at."""
+        scope_key, _ = self._pins[token]
+        self._pins[token] = (scope_key, seq)
+        self._notify_pins()
+
+    def close_pin(self, token: int) -> None:
+        """Release a snapshot pin (idempotent)."""
+        if self._pins.pop(token, None) is not None:
+            self._notify_pins()
+
+    def _notify_pins(self) -> None:
+        self._pins_changed.set()
+        self._pins_changed = asyncio.Event()
+
+    def _blocks(self, scope_key: str, seq: int) -> bool:
+        return any(
+            pinned_scope == scope_key and (pinned is None or pinned < seq)
+            for pinned_scope, pinned in self._pins.values()
+        )
+
+    async def wait_for_snapshots_before(self, scope_key: str, seq: int) -> None:
+        """Wait until no in-process snapshot of ``scope_key`` reads before ``seq``.
+
+        Objects hidden by the commit at ``seq`` stay in shared index generations until
+        then, so readers whose snapshot predates the commit keep seeing them.
+        """
+        while self._blocks(scope_key, seq):
+            await self._pins_changed.wait()
 
     def try_acquire(self, generation_id: str) -> bool:
         """Register a reader; ``False`` when the generation is being retired."""
@@ -360,9 +404,20 @@ class UnitIndexer:
                     scope.key, [(row.document_uid, None) for row in deleted], unit.kinds
                 )
                 object_ids = [obj.object_id for row in deleted for obj in listed[row.document_uid]]
+                # Deletion closed visibility at the document's change seq; readers pinned
+                # before it still read these objects.
+                deleted_at_seq = max(
+                    (
+                        document.change_seq
+                        for row in deleted
+                        if (document := documents.get(row.document_uid)) is not None
+                    ),
+                    default=0,
+                )
             if not deleted:
                 return
             if object_ids:
+                await self._readers.wait_for_snapshots_before(scope.key, deleted_at_seq)
                 await self.remove_objects(scope, unit, generation_id, object_ids)
             async with self._store.transaction(scope, write=True) as transaction:
                 now = self._clock()
@@ -732,8 +787,9 @@ class UnitIndexer:
             except BaseException as exc:
                 await self._record_failure(scope, [row for row, _, _ in work], exc)
                 raise
-            stale = await self._commit_incremental(scope, unit, generation_id, work)
+            seq, stale = await self._commit_incremental(scope, unit, generation_id, work)
             if stale:
+                await self._readers.wait_for_snapshots_before(scope.key, seq)
                 await self.remove_objects(scope, unit, generation_id, stale)
 
     async def _commit_incremental(
@@ -742,8 +798,8 @@ class UnitIndexer:
         unit: IndexUnit,
         generation_id: str,
         work: list[tuple[CoverageRecord, DocumentRecord, list[DerivedObject]]],
-    ) -> list[str]:
-        """Publish written documents; return object ids of their other versions."""
+    ) -> tuple[int, list[str]]:
+        """Publish written documents; return the commit seq and ids of other versions."""
         key = unit.key(scope)
         stale: list[str] = []
         now = self._clock()
@@ -787,7 +843,7 @@ class UnitIndexer:
                     if obj.version != document.version
                 )
             await transaction.upsert_coverage(updates)
-        return stale
+        return seq, stale
 
     async def _record_failure(
         self, scope: Scope, rows: Sequence[CoverageRecord], exc: BaseException

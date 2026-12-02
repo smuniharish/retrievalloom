@@ -224,13 +224,27 @@ class GraphSubgraph(FrozenModel):
     relationships: tuple[GraphNode, ...] = ()
 
 
+class GraphDirection(StrEnum):
+    """Which relationship direction a graph traversal follows.
+
+    ``outgoing`` follows ``source -> target``, ``incoming`` follows ``target -> source``
+    and ``both`` ignores direction (an explicit opt-in to undirected traversal).
+    """
+
+    OUTGOING = "outgoing"
+    INCOMING = "incoming"
+    BOTH = "both"
+
+
 class GraphStoreABC(GenerationalIndexABC):
     """Property graph store.
 
     Items are graph aggregates: ``IndexItem.kind`` is ``graph_entity`` (payload
     ``entity_type``, ``name``, ``aliases``) or ``graph_relationship`` (payload
     ``source_entity_id``, ``target_entity_id``, ``relation_type``). Relationships
-    must be written after their endpoint entities.
+    must be written after their endpoint entities. Traversals must honour the requested
+    ``GraphDirection``; a relationship whose payload has ``directed`` false is
+    traversable from either endpoint in every direction.
     """
 
     @abstractmethod
@@ -251,8 +265,12 @@ class GraphStoreABC(GenerationalIndexABC):
         seeds: Sequence[str],
         depth: int,
         limit: int,
+        direction: GraphDirection,
     ) -> GraphSubgraph:
-        """Return entities and relationships within ``depth`` hops of ``seeds``."""
+        """Return entities and relationships within ``depth`` hops of ``seeds``.
+
+        Only relationships traversable in ``direction`` are followed.
+        """
 
 
 class GraphRetrieverABC(ComponentABC):

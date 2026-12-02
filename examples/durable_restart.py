@@ -28,13 +28,17 @@ from adapters import BgeM3Embedding, BgeM3SparseIndex
 from retrievalloom import (
     Components,
     DocumentInput,
+    EngineConfig,
     EngineResources,
+    IngestionRequest,
     LifecycleConfig,
     RerankingConfig,
     RetrievalConfig,
     RetrievalEngine,
+    RetrievalRequest,
     Scope,
     ScopeStatus,
+    StatusRequest,
     TextRepresentation,
     create_retrieval_engine,
 )
@@ -63,14 +67,16 @@ async def main() -> None:
             sparse_index=BgeM3SparseIndex(f"{models}/bge-m3", url=url, collection_prefix=prefix),
         )
         return create_retrieval_engine(
-            retrieval=RetrievalConfig(
-                reranking=RerankingConfig(enabled=False),
-                request_timeout=300.0,
-                method_timeout=240.0,
+            EngineConfig(
+                retrieval=RetrievalConfig(
+                    reranking=RerankingConfig(enabled=False),
+                    request_timeout=300.0,
+                    method_timeout=240.0,
+                ),
+                lifecycle=LifecycleConfig(background=False),
             ),
             components=components,
             resources=EngineResources(data_dir=data_dir),
-            lifecycle=LifecycleConfig(background=False),
         )
 
     try:
@@ -85,21 +91,25 @@ async def main() -> None:
                     )
                     for article in load("support_kb.json")
                 ]
-                report = await first.ingest(documents, scope=SCOPE)
+                report = await first.ingest(IngestionRequest(documents=documents, scope=SCOPE))
                 print(f"first process: ingested {len(report.documents)} documents")
-                before = generations(await first.status(scope=SCOPE))
-                result = await first.retrieve(QUESTION, scope=SCOPE, top_k=2)
+                before = generations(await first.status(StatusRequest(scope=SCOPE)))
+                result = await first.retrieve(
+                    RetrievalRequest(query=QUESTION, scope=SCOPE, top_k=2)
+                )
                 print(f"   answer: {doc_ids(result.evidence)} via [{methods(result.evidence[0])}]")
             print("first process closed\n")
 
             async with engine(data_dir) as second:
-                status = await second.status(scope=SCOPE)
+                status = await second.status(StatusRequest(scope=SCOPE))
                 after = generations(status)
                 print(f"second process: documents_active={status.documents_active} (no re-ingest)")
                 for method in sorted(after):
                     kept = "reused" if before.get(method) == after[method] else "rebuilt"
                     print(f"   {method}: {kept}")
-                result = await second.retrieve(QUESTION, scope=SCOPE, top_k=2)
+                result = await second.retrieve(
+                    RetrievalRequest(query=QUESTION, scope=SCOPE, top_k=2)
+                )
                 print(f"   answer: {doc_ids(result.evidence)} via [{methods(result.evidence[0])}]")
                 top = result.evidence[0].provenance.hits
                 terms = sorted(

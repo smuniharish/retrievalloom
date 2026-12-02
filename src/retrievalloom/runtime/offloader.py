@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 from pydantic import Field
 from resourcera import (
     AdmissionRejectedError,
+    ReservationRequest,
     ResourceConfig,
     ResourceError,
     ResourceLease,
@@ -168,6 +169,7 @@ class Offloader:
         self._releases: set[asyncio.Task[None]] = set()
         self._started = False
         self._closed = False
+        self._resources_closed = False
 
     @property
     def resource_manager(self) -> ResourceManager | None:
@@ -318,9 +320,11 @@ class Offloader:
         slots = await self._acquire_slots(kind, tenant or "")
         try:
             lease = await manager.reserve(
-                self._requirements(kind),
-                wait=True,
-                wait_timeout_seconds=self._config.admission_wait_timeout,
+                ReservationRequest(
+                    requirements=self._requirements(kind),
+                    wait=True,
+                    wait_timeout_seconds=self._config.admission_wait_timeout,
+                )
             )
         except (AdmissionRejectedError, ResourceError) as exc:
             _release_slots(slots)
@@ -384,6 +388,8 @@ class Offloader:
         _release_slots(slots)
         if not future.cancelled():
             future.exception()  # mark retrieved; the awaiting caller (if any) re-raises it
+        if self._owns_resources and self._resources_closed:
+            return  # closing the engine-owned manager already discarded every lease
         self._release_lease(manager, lease)
 
     def _release_lease(self, manager: ResourceManager, lease: ResourceLease) -> None:
@@ -395,11 +401,17 @@ class Offloader:
     async def _release(manager: ResourceManager, lease: ResourceLease) -> None:
         try:
             await manager.release(lease)
-        except ResourceError:  # pragma: no cover - lease already expired or manager closed
-            _log.warning("offloader.lease_release_failed", lease_id=lease.id)
+        except Exception:
+            _log.warning("offloader.lease_release_failed", lease_id=lease.id, exc_info=True)
 
     async def close(self) -> None:
-        """Wait for running jobs (bounded) and close engine-owned resources (idempotent)."""
+        """Wait for running jobs (bounded) and close engine-owned resources (idempotent).
+
+        Threads still running after ``shutdown_timeout`` keep their permits until they
+        finish; their leases are then released on the event loop if it is still running.
+        An application-owned resource manager therefore gets every lease back; an
+        engine-owned one is closed, which discards the remaining leases with it.
+        """
         if self._closed:
             return
         self._closed = True
@@ -416,4 +428,5 @@ class Offloader:
         if self._owns_executor and isinstance(self._executor, ThreadPoolExecutor):
             self._executor.shutdown(wait=False, cancel_futures=True)
         if self._owns_resources and self._resources is not None and self._started:
+            self._resources_closed = True
             await self._resources.close()

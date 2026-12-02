@@ -23,6 +23,7 @@ from neo4j.exceptions import Neo4jError, ServiceUnavailable, SessionExpired
 from retrievalloom.contracts.component import ComponentInfo, make_info
 from retrievalloom.contracts.indexes import (
     GenerationStats,
+    GraphDirection,
     GraphNode,
     GraphStoreABC,
     GraphSubgraph,
@@ -61,6 +62,12 @@ if TYPE_CHECKING:
 ENTITY_METHOD = MethodRef(channel=Channel.GRAPH, method="graph.entity")
 _SEMANTICS = ScoreSemantics(higher_is_better=True, range=ScoreRange.UNBOUNDED)
 _MAX_DEPTH = 5
+# Pattern arrows per traversal direction: (before the hop pattern, after it).
+_ARROWS = {
+    GraphDirection.OUTGOING: ("-", "->"),
+    GraphDirection.INCOMING: ("<-", "-"),
+    GraphDirection.BOTH: ("-", "-"),
+}
 _LABEL = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,62}$")
 
 
@@ -252,13 +259,18 @@ class Neo4jGraphStore(GraphStoreABC):
                     "WITH r OPTIONAL MATCH (r)-[old:RL_LINK]-() DELETE old "
                     f"WITH DISTINCT r MATCH (s:{label} {{id: $source}}), "
                     f"(t:{label} {{id: $target}}) CREATE (s)-[:RL_LINK {{role: 'source'}}]->(r), "
-                    "(r)-[:RL_LINK {role: 'target'}]->(t)"
+                    "(r)-[:RL_LINK {role: 'target'}]->(t) "
+                    # An undirected relationship is traversable from either endpoint.
+                    "FOREACH (_ IN CASE WHEN $directed THEN [] ELSE [1] END | "
+                    "CREATE (t)-[:RL_LINK {role: 'source'}]->(r), "
+                    "(r)-[:RL_LINK {role: 'target'}]->(s))"
                 ),
                 {
                     **base,
                     **ends,
                     "name": item.text,
                     "relation_type": str(payload.get("relation_type", "")),
+                    "directed": payload.get("directed") is not False,
                 },
             )
 
@@ -388,6 +400,7 @@ class Neo4jGraphStore(GraphStoreABC):
         seeds: Sequence[str],
         depth: int,
         limit: int,
+        direction: GraphDirection,
     ) -> GraphSubgraph:
         """Entities and relationships within ``depth`` entity hops of ``seeds`` (shortest)."""
         if not 1 <= depth <= _MAX_DEPTH:
@@ -396,9 +409,11 @@ class Neo4jGraphStore(GraphStoreABC):
         if not seed_ids or limit < 1:
             return GraphSubgraph()
         label = self._label
+        left, right = _ARROWS[GraphDirection(direction)]
         # The hop bound must be a literal; it is a validated int, never user text.
         rows = await self._query(
-            f"MATCH p = SHORTEST 1 (s:{label})-[:RL_LINK]-{{1,{2 * depth}}}(n:{label}) "
+            f"MATCH p = SHORTEST 1 (s:{label}){left}[:RL_LINK]{right}{{1,{2 * depth}}}"
+            f"(n:{label}) "
             "WHERE s.id IN $seeds AND n.scope_key = $scope_key "
             "AND n.generation_id = $generation_id AND NOT n.id IN $seeds "
             "RETURN n.object_id AS object_id, n.kind AS kind, length(p) AS length, "

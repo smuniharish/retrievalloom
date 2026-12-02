@@ -63,7 +63,7 @@ GRAPH = GraphRepresentation(
     [
         (
             doc(TextRepresentation(representation_id="a", text="x"),
-                TextRepresentation(representation_id="b", text="y")),
+                ChunksRepresentation(representation_id="b", chunks=(ChunkInput(text="y"),))),
             limited(max_representations=1), "max_representations", 2,
         ),
         (doc(TextRepresentation(text="secret text")), limited(max_text_chars=5),
@@ -112,17 +112,28 @@ def test_scope_mismatch_is_rejected_and_matching_scope_accepted() -> None:
     assert same.scope == SCOPE
 
 
-def test_content_hash_ignores_order_transformation_and_transient_metadata() -> None:
+def test_content_hash_ignores_order_and_transient_metadata() -> None:
     config = IngestionConfig(transient_metadata_keys=("seen",))
     a = TextRepresentation(representation_id="a", text="alpha")
-    b = TextRepresentation(representation_id="b", text="beta")
-    produced = b.model_copy(update={"transformation": TransformationRef(name="p", version="2")})
+    b = ChunksRepresentation(representation_id="b", chunks=(ChunkInput(text="beta"),))
     first = canonicalize(doc(a, b, metadata={"k": 1, "seen": 1}), SCOPE, config)
-    second = canonicalize(doc(produced, a, metadata={"k": 1, "seen": 2}), SCOPE, config)
+    second = canonicalize(doc(b, a, metadata={"k": 1, "seen": 2}), SCOPE, config)
     assert first.content_hash == second.content_hash
     assert list(first.payloads) == ["a", "b"]
-    assert first.representation_kinds == {"a": "text", "b": "text"}
+    assert first.representation_kinds == {"a": "text", "b": "chunks"}
     assert first.representation_digests == second.representation_digests
+    assert index_representation(first.document) == index_representation(second.document)
+
+
+def test_transformation_provenance_changes_version_fingerprint() -> None:
+    plain = TextRepresentation(text="x")
+    transformed = TextRepresentation(
+        text="x", transformation=TransformationRef(name="parser", version="2")
+    )
+    assert (
+        canonicalize(doc(plain), SCOPE, CONFIG).content_hash
+        != canonicalize(doc(transformed), SCOPE, CONFIG).content_hash
+    )
 
 
 @pytest.mark.parametrize(

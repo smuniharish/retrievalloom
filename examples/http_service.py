@@ -43,16 +43,21 @@ from retrievalloom import (
     AccessDeniedError,
     And,
     Components,
+    DeleteRequest,
     DocumentInput,
+    EngineConfig,
     Eq,
     FilterExpression,
+    IngestionRequest,
     LifecycleConfig,
     RerankingConfig,
     RetrievalConfig,
     RetrievalEngine,
     RetrievalLoomError,
+    RetrievalRequest,
     Scope,
     SourceDescriptor,
+    StatusRequest,
     TextRepresentation,
     ValidationError,
     create_retrieval_engine,
@@ -85,12 +90,13 @@ class RetrieveBody(BaseModel):
 
 def default_engine() -> RetrievalEngine:
     return create_retrieval_engine(
-        retrieval=RetrievalConfig(reranking=RerankingConfig(enabled=False)),
+        EngineConfig(
+            retrieval=RetrievalConfig(reranking=RerankingConfig(enabled=False)),
+            lifecycle=LifecycleConfig(background=True),
+        ),
         components=Components(
             tokenizer=StemmingTokenizer(), access_policy=TenantRoleAccessPolicy()
         ),
-        # The background scheduler indexes, retries and cleans up while the service runs.
-        lifecycle=LifecycleConfig(background=True),
     )
 
 
@@ -139,7 +145,9 @@ def create_app(make_engine: Callable[[], RetrievalEngine] = default_engine) -> F
             for document in body.documents
         ]
         scope = Scope(tenant_id=body.tenant, collection=body.collection)
-        report = await engine_of(request).ingest(documents, scope=scope, principal=principal)
+        report = await engine_of(request).ingest(
+            IngestionRequest(documents=documents, scope=scope, principal=principal)
+        )
         return {
             "documents": [
                 {"id": d.document_id, "outcome": d.outcome.value, "version": d.version}
@@ -154,11 +162,13 @@ def create_app(make_engine: Callable[[], RetrievalEngine] = default_engine) -> F
     ) -> dict[str, Any]:
         scope = Scope(tenant_id=body.tenant, collection=body.collection)
         result = await engine_of(request).retrieve(
-            body.query,
-            scope=scope,
-            filters=to_filter(body.filters),
-            top_k=body.top_k,
-            principal=principal,
+            RetrievalRequest(
+                query=body.query,
+                scope=scope,
+                filters=to_filter(body.filters),
+                top_k=body.top_k,
+                principal=principal,
+            )
         )
         return {
             "request_id": result.request_id,
@@ -187,7 +197,9 @@ def create_app(make_engine: Callable[[], RetrievalEngine] = default_engine) -> F
         principal: Principal = None,
     ) -> dict[str, Any]:
         scope = Scope(tenant_id=tenant, collection=collection)
-        report = await engine_of(request).delete([document_id], scope=scope, principal=principal)
+        report = await engine_of(request).delete(
+            DeleteRequest(document_ids=[document_id], scope=scope, principal=principal)
+        )
         if not report.deleted:
             raise HTTPException(status_code=404, detail=f"document {document_id!r} not found")
         return {"deleted": list(report.deleted)}
@@ -197,7 +209,7 @@ def create_app(make_engine: Callable[[], RetrievalEngine] = default_engine) -> F
         tenant: str, request: Request, collection: str = "default", principal: Principal = None
     ) -> dict[str, Any]:
         scope = Scope(tenant_id=tenant, collection=collection)
-        report = await engine_of(request).status(scope=scope, principal=principal)
+        report = await engine_of(request).status(StatusRequest(scope=scope, principal=principal))
         return {
             "documents_active": report.documents_active,
             "documents_deleted": report.documents_deleted,

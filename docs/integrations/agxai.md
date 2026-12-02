@@ -14,7 +14,7 @@ only while an agxai run is active:
 
 ```python
 from agxai import XAIRuntime
-from retrievalloom import EngineResources, RetrievalEngine
+from retrievalloom import RetrievalRequest, EngineResources, RetrievalEngine
 
 runtime = XAIRuntime(application_id="support-bot", tenant_id="acme")
 engine = RetrievalEngine(resources=EngineResources(xai_runtime=runtime))
@@ -22,7 +22,7 @@ engine = RetrievalEngine(resources=EngineResources(xai_runtime=runtime))
 async with engine:
     run = await runtime.start_run()
     with runtime.activate_run(run):
-        result = await engine.retrieve("reset password", scope=scope)
+        result = await engine.retrieve(RetrievalRequest(query="reset password", scope=scope))
     await runtime.finish_run(run)
 ```
 

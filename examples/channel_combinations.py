@@ -42,22 +42,30 @@ from _shared import quiet_logs
 from adapters import CapitalizedEntityExtractor
 
 from retrievalloom import (
+    BackfillRequest,
     ChannelsConfig,
     Components,
+    DeleteRequest,
     DocumentInput,
+    EngineConfig,
     EngineResources,
     GraphChannelConfig,
+    GraphDirection,
     IndexChannelConfig,
+    IngestionRequest,
     LifecycleConfig,
     MethodConfig,
     RerankingConfig,
     RetrievalConfig,
     RetrievalEngine,
     RetrievalExecutionConfig,
+    RetrievalRequest,
     Scope,
+    StatusRequest,
     StructureChannelConfig,
     StructureNodeInput,
     StructureRepresentation,
+    TaskWaitRequest,
     TextRepresentation,
     create_retrieval_engine,
 )
@@ -103,7 +111,7 @@ def channels_config(*channels: str) -> ChannelsConfig:
         # No embedding model in this offline example, so the dense method stays off.
         index=IndexChannelConfig(enabled="index" in channels, dense=MethodConfig(enabled=False)),
         structure=StructureChannelConfig(enabled="structure" in channels),
-        graph=GraphChannelConfig(enabled="graph" in channels),
+        graph=GraphChannelConfig(enabled="graph" in channels, direction=GraphDirection.BOTH),
     )
 
 
@@ -112,12 +120,14 @@ def engine_for(
 ) -> AbstractAsyncContextManager[RetrievalEngine]:
     """An engine on ``data_dir`` with exactly ``channels`` enabled."""
     return create_retrieval_engine(
-        retrieval=RetrievalConfig(
-            channels=channels_config(*channels),
-            reranking=RerankingConfig(enabled=False),
+        EngineConfig(
+            retrieval=RetrievalConfig(
+                channels=channels_config(*channels),
+                reranking=RerankingConfig(enabled=False),
+            ),
+            lifecycle=lifecycle or LifecycleConfig(background=False),
         ),
         components=Components(graph_extractor=CapitalizedEntityExtractor()),
-        lifecycle=lifecycle or LifecycleConfig(background=False),
         resources=EngineResources(data_dir=data_dir),
     )
 
@@ -129,7 +139,11 @@ async def ask(
     *,
     text: bool = False,
 ) -> None:
-    result = await engine.retrieve(query, scope=SCOPE, top_k=4, config=config)
+    result = await engine.retrieve(
+        RetrievalRequest(
+            query=query, scope=SCOPE, top_k=4, execution=config or RetrievalExecutionConfig()
+        )
+    )
     found = []
     for item in result.evidence:
         channels = "+".join(sorted({hit.method.channel.value for hit in item.provenance.hits}))
@@ -141,14 +155,14 @@ async def ask(
 
 
 async def answering_channels(engine: RetrievalEngine, query: str) -> list[str]:
-    result = await engine.retrieve(query, scope=SCOPE, top_k=6)
+    result = await engine.retrieve(RetrievalRequest(query=query, scope=SCOPE, top_k=6))
     return sorted(
         {hit.method.channel.value for item in result.evidence for hit in item.provenance.hits}
     )
 
 
 async def coverage(engine: RetrievalEngine, *units: str) -> None:
-    status = await engine.status(scope=SCOPE)
+    status = await engine.status(StatusRequest(scope=SCOPE))
     for unit in units:
         print(f"   {unit}: {status.coverage.get(unit, {})}")
 
@@ -162,7 +176,9 @@ async def main() -> None:
 
         print("1. index only")
         async with engine_for(data_dir, "index") as engine:
-            await engine.ingest([runbook(name) for name in RUNBOOKS], scope=SCOPE)
+            await engine.ingest(
+                IngestionRequest(documents=[runbook(name) for name in RUNBOOKS], scope=SCOPE)
+            )
             await ask(engine, "promote the Postgres replica")
 
         print("2. structure turned on later (caught up while the engine opens)")
@@ -174,7 +190,11 @@ async def main() -> None:
         async with engine_for(data_dir, *CHANNELS, lifecycle=lazy) as engine:
             print("   before backfill:")
             await ask(engine, "promote the Postgres replica")
-            await engine.wait_for(await engine.backfill(scope=SCOPE), timeout=120)
+            await engine.wait_for(
+                TaskWaitRequest(
+                    task=await engine.backfill(BackfillRequest(scope=SCOPE)), timeout=120
+                )
+            )
             print("   after backfill:")
             await coverage(engine, "graph.graph")
             await ask(engine, "promote the Postgres replica")
@@ -203,7 +223,7 @@ async def main() -> None:
 
         print("6. graph off; vpn-access deleted meanwhile")
         async with engine_for(data_dir, "index", "structure") as engine:
-            await engine.delete(["vpn-access"], scope=SCOPE)
+            await engine.delete(DeleteRequest(document_ids=["vpn-access"], scope=SCOPE))
             await ask(engine, "Team Falcon contractors")
 
         print("   graph on again (the startup round catches up)")

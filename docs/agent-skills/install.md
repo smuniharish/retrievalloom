@@ -98,28 +98,33 @@ test the skills, so you can leave them out.
     ```
 
     ```text
-    PASS  Python 3.14.7 (>=3.12,<3.15 required)
-    PASS  retrievalloom 0.2.0 (0.2.x expected)
-    PASS  pydantic 2.14.3 (>=2.14.3,<3 required)
+    PASS  Python 3.14.4 (<3.15,>=3.12 required)
+    PASS  retrievalloom 0.2.0
+    PASS  pydantic 2.14.4 (<3,>=2.14.4 required)
     ...
     PASS  extra 'postgres': asyncpg 0.32.0 (>=0.32.0 required)
+    WARN  FlashRank model not found at ...; the default reranker is dropped at startup and results keep the fused order (see references/rerank-and-nli.md)
     INFO  PostgreSQL probe skipped (set RETRIEVALLOOM_DSN to run it)
     INFO  Qdrant probe skipped (set RETRIEVALLOOM_QDRANT_URL to run it)
     PASS  ingest: [('created', 3)]
-    PASS  retrieve: status=complete, evidence=['loop', 'schleife'], methods=['index.fuzzy', 'index.keyword', 'index.sparse'], warnings=['method_unavailable']
+    PASS  retrieve: status=complete, evidence=['loop', 'schleife'], methods=['index.fuzzy', 'index.keyword', 'index.sparse']
+    WARN  retrieve degraded: dense: method_unavailable: method has no configured backend
     PASS  scope isolation: another tenant's document is not visible
     PASS  metadata filter lang=de: ['schleife']
     PASS  delete hides the document: ['schleife']
     PASS  purge erases it: purged=['loop'], active=2
     PASS  engine health: healthy
-    All checks passed.
+    Usable but degraded: 2 warning(s).
     ```
 
-    Missing extras are reported and don't fail the check. Add
-    `--require postgres` (or `graph`, `structure`, `testing`) to fail
-    instead, or `--json` to print one JSON object. The `method_unavailable`
-    warning means no embedding model is configured, so the dense method is
-    off.
+    Every version range comes from the installed package metadata. Missing
+    extras are reported and don't fail the check. Add `--require postgres`
+    (or `graph`, `structure`, `testing`) to fail instead, `--json` to print
+    one JSON object, `--config engine.json` to validate an `EngineConfig`
+    file, `--require-reranker` to fail when the FlashRank model is missing,
+    and `--strict` to fail on any warning. `WARN` lines mean the engine
+    works but degraded: here, no embedding model is configured, so the dense
+    method is off, and the reranker model is not downloaded.
 
 4. If you installed `retrievalloom-extend`, its templates pass their
    contract kits:

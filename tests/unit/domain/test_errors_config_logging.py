@@ -117,10 +117,9 @@ def test_tenant_policy_lookup_falls_back_to_default() -> None:
     assert config.tenant_policy("other") is config.default_tenant_policy
 
 
-def test_tenant_policy_accepts_the_deprecated_job_limit_name() -> None:
-    with pytest.warns(DeprecationWarning, match="max_concurrent_offloaded_jobs"):
-        policy = TenantPolicy.model_validate({"max_concurrent_cpu_jobs": 2})
-    assert policy.max_concurrent_offloaded_jobs == 2
+def test_tenant_policy_rejects_unknown_limits() -> None:
+    with pytest.raises(PydanticValidationError, match="Extra inputs"):
+        TenantPolicy.model_validate({"unknown_job_limit": 2})
 
 
 def test_engine_config_is_frozen_and_roundtrips() -> None:

@@ -25,7 +25,16 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from retrievalloom import Components, LifecycleConfig, Scope
+from retrievalloom import (
+    Components,
+    DeleteRequest,
+    IngestionRequest,
+    LifecycleConfig,
+    PurgeRequest,
+    RetrievalRequest,
+    Scope,
+    StatusRequest,
+)
 from retrievalloom.domain.records import DocumentState, IngestOutcome
 from retrievalloom.storage.sqlite import SQLiteMetadataStore
 from tests.fakes import HashEmbedding
@@ -93,7 +102,9 @@ async def worker(
         if roll < 0.35:
             ids = rng.sample(own, rng.randint(1, 5))
             report = await engine.ingest(
-                [text_doc(item, random_text(rng, item)) for item in ids], scope=SCOPE
+                IngestionRequest(
+                    documents=[text_doc(item, random_text(rng, item)) for item in ids], scope=SCOPE
+                )
             )
             assert not report.warnings, report.warnings
             for item in report.documents:
@@ -110,7 +121,7 @@ async def worker(
             model.timed("ingest", time.perf_counter() - started)
         elif roll < 0.80:
             query = " ".join(rng.choices(WORDS, k=3))
-            result = await engine.retrieve(query, scope=SCOPE, top_k=10)
+            result = await engine.retrieve(RetrievalRequest(query=query, scope=SCOPE, top_k=10))
             model.statuses[result.status.value] += 1
             model.warnings.update(warning.code for warning in result.warnings)
             for evidence in result.evidence:
@@ -119,21 +130,21 @@ async def worker(
             model.timed("retrieve", time.perf_counter() - started)
         elif roll < 0.90:
             target = rng.choice(own)
-            deleted = await engine.delete([target], scope=SCOPE)
+            deleted = await engine.delete(DeleteRequest(document_ids=[target], scope=SCOPE))
             if target in deleted.deleted:
                 model.active.pop(target, None)
                 model.deleted.add(target)
             model.timed("delete", time.perf_counter() - started)
         elif roll < 0.95:
             target = rng.choice(own)
-            purged = await engine.purge([target], scope=SCOPE)
+            purged = await engine.purge(PurgeRequest(document_ids=[target], scope=SCOPE))
             if target in purged.purged:
                 model.active.pop(target, None)
                 model.deleted.discard(target)
                 model.purged.add(target)
             model.timed("purge", time.perf_counter() - started)
         else:
-            await engine.status(scope=SCOPE)
+            await engine.status(StatusRequest(scope=SCOPE))
             model.timed("status", time.perf_counter() - started)
 
 
@@ -195,9 +206,9 @@ async def test_soak_mixed_workload(
         seed = [
             text_doc(f"warm-{n}", random_text(random.Random(n), f"warm-{n}")) for n in range(20)
         ]
-        await engine.ingest(seed, scope=SCOPE)
-        await engine.retrieve("alpha beta", scope=SCOPE)
-        await engine.purge([item.id for item in seed], scope=SCOPE)
+        await engine.ingest(IngestionRequest(documents=seed, scope=SCOPE))
+        await engine.retrieve(RetrievalRequest(query="alpha beta", scope=SCOPE))
+        await engine.purge(PurgeRequest(document_ids=[item.id for item in seed], scope=SCOPE))
 
         monitor = Monitor(
             trace_frames=max(1, TRACE_FRAMES),

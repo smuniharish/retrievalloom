@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from retrievalloom.domain.filters import FilterExpression
     from retrievalloom.domain.inputs import Scope
     from retrievalloom.domain.reports import DeleteReport, IngestReport
-    from retrievalloom.domain.retrieval import RetrievalRequest, RetrievalResult
+    from retrievalloom.domain.retrieval import ResolvedRetrievalRequest, RetrievalResult
 
 
 class CacheABC(ComponentABC):
@@ -68,7 +68,9 @@ class ProvenanceRecorderABC(ComponentABC):
     """Records retrieval and ingestion provenance in an external system."""
 
     @abstractmethod
-    async def record_retrieval(self, request: RetrievalRequest, result: RetrievalResult) -> None:
+    async def record_retrieval(
+        self, request: ResolvedRetrievalRequest, result: RetrievalResult
+    ) -> None:
         """Record one retrieval."""
 
     @abstractmethod

@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from agxai import EvidenceType, RetrievedDocument
+from agxai import (
+    EvidenceInput,
+    EvidenceType,
+    ProvenanceInput,
+    RetrievalInput,
+    RetrievedDocumentInput,
+)
 
 from retrievalloom.contracts.component import ComponentInfo, make_info
 from retrievalloom.contracts.infra import ProvenanceRecorderABC
@@ -18,7 +24,7 @@ if TYPE_CHECKING:
 
     from retrievalloom.domain.inputs import Scope
     from retrievalloom.domain.reports import IngestReport
-    from retrievalloom.domain.retrieval import Evidence, RetrievalRequest, RetrievalResult
+    from retrievalloom.domain.retrieval import Evidence, ResolvedRetrievalRequest, RetrievalResult
 
 RETRIEVER_PREFIX = "retrievalloom"
 
@@ -82,26 +88,30 @@ class AgxaiProvenanceRecorder(ProvenanceRecorderABC):
             )
         return run
 
-    async def record_retrieval(self, request: RetrievalRequest, result: RetrievalResult) -> None:
+    async def record_retrieval(
+        self, request: ResolvedRetrievalRequest, result: RetrievalResult
+    ) -> None:
         """Record ``result`` as one agxai retrieval execution."""
         run = self._run(result.scope)
         if run is None:
             return
         documents = [_document(rank, item) for rank, item in enumerate(result.evidence, start=1)]
         await self._runtime.record_retrieval(
-            f"{RETRIEVER_PREFIX}:{result.scope.collection}",
-            documents=documents,
-            query_reference=request.request_id,
-            reranker=self._reranker_id
-            if any(item.scores.rerank is not None for item in result.evidence)
-            else None,
-            metadata={
-                "request_id": result.request_id,
-                "scope_key": result.scope.key,
-                "status": result.status.value,
-                "snapshot_seq": result.snapshot.snapshot_seq,
-                "warnings": [warning.code.value for warning in result.warnings],
-            },
+            RetrievalInput(
+                retriever_id=f"{RETRIEVER_PREFIX}:{result.scope.collection}",
+                documents=tuple(documents),
+                query_reference=request.request_id,
+                reranker=self._reranker_id
+                if any(item.scores.rerank is not None for item in result.evidence)
+                else None,
+                metadata={
+                    "request_id": result.request_id,
+                    "scope_key": result.scope.key,
+                    "status": result.status.value,
+                    "snapshot_seq": result.snapshot.snapshot_seq,
+                    "warnings": [warning.code.value for warning in result.warnings],
+                },
+            ),
             run=run,
         )
         if not self._record_links:
@@ -109,10 +119,12 @@ class AgxaiProvenanceRecorder(ProvenanceRecorderABC):
         for item in result.evidence:
             for document_uid in dict.fromkeys(source.document_uid for source in item.sources):
                 await self._runtime.record_provenance(
-                    document_uid,
-                    item.evidence_id,
-                    "derived_from",
-                    metadata={"request_id": result.request_id},
+                    ProvenanceInput(
+                        source_id=document_uid,
+                        target_id=item.evidence_id,
+                        relation="derived_from",
+                        metadata={"request_id": result.request_id},
+                    ),
                     run=run,
                 )
 
@@ -132,17 +144,19 @@ class AgxaiProvenanceRecorder(ProvenanceRecorderABC):
             summary = "retrievalloom ingestion"
             counts = {outcome.value: count for outcome, count in report.outcomes.items()}
         await self._runtime.record_evidence(
-            EvidenceType.CUSTOM,
-            summary=summary,
-            content_reference=report.scope.key,
-            metadata={"scope_key": report.scope.key, "counts": counts},
+            EvidenceInput(
+                evidence_type=EvidenceType.CUSTOM,
+                summary=summary,
+                content_reference=report.scope.key,
+                metadata={"scope_key": report.scope.key, "counts": counts},
+            ),
             run=run,
         )
 
 
-def _document(rank: int, item: Evidence) -> RetrievedDocument:
+def _document(rank: int, item: Evidence) -> RetrievedDocumentInput:
     first = item.sources[0]
-    return RetrievedDocument(
+    return RetrievedDocumentInput(
         document_id=first.document_id,
         chunk_id=item.segments[0].object_id,
         rank=rank,

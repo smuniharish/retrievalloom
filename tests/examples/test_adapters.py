@@ -13,7 +13,6 @@ from examples.adapters import (
     DocumentDiversityConsolidator,
     GlossaryKeywordDictionary,
     JsonlProvenanceRecorder,
-    NearDuplicateDeduplicator,
     PercentileNormalizer,
     StemmingTokenizer,
     TenantRoleAccessPolicy,
@@ -29,7 +28,6 @@ from retrievalloom.domain.reports import DeleteReport
 from retrievalloom.testing import (
     CacheContract,
     ComponentContract,
-    DeduplicatorContract,
     EvidenceConsolidatorContract,
     FusionContract,
     GraphExtractorContract,
@@ -90,26 +88,6 @@ class TestWeightedCombSUMFusion(SharedResources, FusionContract):
     ) -> dict[str, float]:
         normalized = {source: percentiles(entries) for source, entries in lists.items()}
         return score_reference(lists, normalized, weights=weights)
-
-
-class TestNearDuplicateDeduplicator(SharedResources, DeduplicatorContract):
-    async def make_component(self, tmp_path: Path) -> NearDuplicateDeduplicator:
-        return NearDuplicateDeduplicator(threshold=0.6)
-
-    async def test_merges_lightly_edited_copies(self, component: Any) -> None:
-        text = "Refunds are issued to the original payment method within five business days"
-        original = make_candidate("faq", document="faq", final=0.9, text=text)
-        copy = make_candidate(
-            "release-note", document="notes", final=0.7, text=text + " after approval"
-        )
-        other = make_candidate("other", document="other", final=0.5, text="Reset your password")
-        result = await component.deduplicate([original, copy, other])
-        assert [c.candidate_id for c in result.kept] == [
-            original.candidate_id,
-            other.candidate_id,
-        ]
-        assert result.merged == {original.candidate_id: (copy.candidate_id,)}
-        assert set(copy.sources) <= set(result.kept[0].sources)
 
 
 class TestDocumentDiversityConsolidator(SharedResources, EvidenceConsolidatorContract):

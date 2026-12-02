@@ -9,6 +9,7 @@ import pytest
 
 from retrievalloom import (
     ChannelsConfig,
+    DeleteRequest,
     DocumentInput,
     Eq,
     GraphChannelConfig,
@@ -16,6 +17,8 @@ from retrievalloom import (
     GraphRepresentation,
     IndexWait,
     IngestionConfig,
+    IngestionRequest,
+    LifecycleRoundRequest,
     RetrievalConfig,
     Scope,
     TenantIsolationError,
@@ -96,7 +99,9 @@ async def _build(
 
 async def test_empty_hits_and_foreign_hits() -> None:
     async with opened() as engine:
-        await engine.ingest([text_doc("d1", "python asyncio")], scope=ACME)
+        await engine.ingest(
+            IngestionRequest(documents=[text_doc("d1", "python asyncio")], scope=ACME)
+        )
         seq = await _seq(engine)
         empty = await _build(engine, {KEYWORD: []}, seq=seq)
         assert empty.candidates == []
@@ -107,7 +112,9 @@ async def test_empty_hits_and_foreign_hits() -> None:
 
 async def test_candidate_groups_hits_and_carries_scores_and_provenance() -> None:
     async with opened() as engine:
-        await engine.ingest([text_doc("d1", "python asyncio")], scope=ACME)
+        await engine.ingest(
+            IngestionRequest(documents=[text_doc("d1", "python asyncio")], scope=ACME)
+        )
         seq = await _seq(engine)
         [obj] = await _objects(engine, "d1")
         hits = {KEYWORD: [_hit(obj)], "index.sparse": [_hit(obj, "index.sparse")]}
@@ -125,8 +132,13 @@ async def test_candidate_groups_hits_and_carries_scores_and_provenance() -> None
 async def test_unknown_invisible_deleted_and_filtered_objects() -> None:
     async with opened() as engine:
         await engine.ingest(
-            [text_doc("d1", "python asyncio", lang="en"), text_doc("d2", "python loops")],
-            scope=ACME,
+            IngestionRequest(
+                documents=[
+                    text_doc("d1", "python asyncio", lang="en"),
+                    text_doc("d2", "python loops"),
+                ],
+                scope=ACME,
+            )
         )
         [one] = await _objects(engine, "d1")
         [two] = await _objects(engine, "d2")
@@ -143,7 +155,7 @@ async def test_unknown_invisible_deleted_and_filtered_objects() -> None:
         assert [c.object_id for c in filtered.candidates] == [one.object_id]
         assert filtered.filtered_out == 1
 
-        await engine.delete(["d1"], scope=ACME)
+        await engine.delete(DeleteRequest(document_ids=["d1"], scope=ACME))
         deleted = await _build(engine, hits, seq=await _seq(engine))
         assert deleted.filtered_deleted == 1
         assert [c.object_id for c in deleted.candidates] == [two.object_id]
@@ -151,18 +163,28 @@ async def test_unknown_invisible_deleted_and_filtered_objects() -> None:
 
 async def test_superseded_versions_are_dropped_or_flagged() -> None:
     async with opened(ingestion=IngestionConfig(index_wait=IndexWait.NONE)) as engine:
-        await engine.ingest([text_doc("d1", "python asyncio")], scope=ACME)
-        await engine.run_lifecycle_once(ACME)
-        seq = await _seq(engine)
+        await engine.ingest(
+            IngestionRequest(documents=[text_doc("d1", "python asyncio")], scope=ACME)
+        )
+        await engine.run_lifecycle_once(LifecycleRoundRequest(scope=ACME))
+        before = await _seq(engine)
         [old] = await _objects(engine, "d1")
-        await engine.ingest([text_doc("d1", "python asyncio rewritten")], scope=ACME)
+        await engine.ingest(
+            IngestionRequest(documents=[text_doc("d1", "python asyncio rewritten")], scope=ACME)
+        )
+        seq = await _seq(engine)
         hits = {KEYWORD: [_hit(old)]}
         dropped = await _build(engine, hits, seq=seq)
         kept = await _build(engine, hits, seq=seq, allow_stale=True)
+        historical = await _build(engine, hits, seq=before)
     assert dropped.candidates == []
     assert dropped.stale_dropped == 1
     assert kept.stale_kept == 1
     assert kept.candidates[0].flags.stale_version
+    # A snapshot captured before the replacement still reads the old version as current.
+    assert [c.object_id for c in historical.candidates] == [old.object_id]
+    assert not historical.candidates[0].flags.stale_version
+    assert historical.stale_dropped == 0
 
 
 class _Tx:
@@ -191,12 +213,28 @@ class _Store:
 
 async def test_object_of_another_scope_is_an_isolation_error() -> None:
     async with opened() as engine:
-        await engine.ingest([text_doc("d1", "python asyncio")], scope=ACME)
+        await engine.ingest(
+            IngestionRequest(documents=[text_doc("d1", "python asyncio")], scope=ACME)
+        )
         [obj] = await _objects(engine, "d1")
         store = _Store(runtime(engine).store, lambda o: o.model_copy(update={"scope": GLOBEX}))
         with pytest.raises(TenantIsolationError) as caught:
             await _build(engine, {KEYWORD: [_hit(obj)]}, seq=await _seq(engine), store=store)
     assert caught.value.details == {"object_id": obj.object_id}
+
+
+async def test_object_whose_document_record_is_gone_is_dropped() -> None:
+    async with opened() as engine:
+        await engine.ingest(
+            IngestionRequest(documents=[text_doc("d1", "python asyncio")], scope=ACME)
+        )
+        [obj] = await _objects(engine, "d1")
+        store = _Store(
+            runtime(engine).store, lambda o: o.model_copy(update={"document_uid": "doc_gone"})
+        )
+        batch = await _build(engine, {KEYWORD: [_hit(obj)]}, seq=await _seq(engine), store=store)
+    assert batch.candidates == []
+    assert batch.filtered_deleted == 1
 
 
 def _entity_doc(doc_id: str, text: str, team: str, *entities: str) -> DocumentInput:
@@ -225,7 +263,7 @@ GRAPH_DOCS = [
 @pytest.mark.graph
 async def test_graph_aggregates_are_recomputed_from_permitted_sources() -> None:
     async with opened(retrieval=GRAPH_CONFIG) as engine:
-        await engine.ingest(GRAPH_DOCS, scope=ACME)
+        await engine.ingest(IngestionRequest(documents=GRAPH_DOCS, scope=ACME))
         seq = await _seq(engine)
         entities = {o.payload["name"]: o for o in await _graph_objects(engine)}
         python, rust = entities["Python"], entities["Rust"]
@@ -256,12 +294,16 @@ async def test_graph_aggregates_are_recomputed_from_permitted_sources() -> None:
 @pytest.mark.graph
 async def test_graph_sources_of_deleted_and_superseded_documents() -> None:
     async with opened(retrieval=GRAPH_CONFIG) as engine:
-        await engine.ingest(GRAPH_DOCS, scope=ACME)
+        await engine.ingest(IngestionRequest(documents=GRAPH_DOCS, scope=ACME))
         seq = await _seq(engine)
         entities = {o.payload["name"]: o for o in await _graph_objects(engine)}
         python = entities["Python"]
-        await engine.ingest([_entity_doc("d1", "python one again", "red", "Python")], scope=ACME)
-        await engine.delete(["d2"], scope=ACME)
+        await engine.ingest(
+            IngestionRequest(
+                documents=[_entity_doc("d1", "python one again", "red", "Python")], scope=ACME
+            )
+        )
+        await engine.delete(DeleteRequest(document_ids=["d2"], scope=ACME))
         old_sources = python.sources
         store = _Store(
             runtime(engine).store,
@@ -285,10 +327,14 @@ async def test_graph_sources_of_deleted_and_superseded_documents() -> None:
 @pytest.mark.graph
 async def test_graph_stale_source_is_kept_when_whole_support_is_permitted() -> None:
     async with opened(retrieval=GRAPH_CONFIG) as engine:
-        await engine.ingest(GRAPH_DOCS[:1], scope=ACME)
+        await engine.ingest(IngestionRequest(documents=GRAPH_DOCS[:1], scope=ACME))
         seq = await _seq(engine)
         rust = next(o for o in await _graph_objects(engine) if o.payload["name"] == "Rust")
-        await engine.ingest([_entity_doc("d1", "python one again", "red", "Rust")], scope=ACME)
+        await engine.ingest(
+            IngestionRequest(
+                documents=[_entity_doc("d1", "python one again", "red", "Rust")], scope=ACME
+            )
+        )
         old = rust.sources
         store = _Store(
             runtime(engine).store,

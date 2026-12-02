@@ -15,7 +15,7 @@ one scope.
 ## Filter by metadata
 
 Narrow a search to a language, product, team or date range. Pass a filter
-expression to `retrieve(..., filters=...)`. Only evidence from
+expression to `RetrievalRequest(..., filters=...)`. Only evidence from
 documents that match is returned.
 
 ```python
@@ -70,6 +70,9 @@ Implement `AccessPolicyABC` to enforce your own rules:
 import asyncio
 
 from retrievalloom import (
+    DeleteRequest,
+    IngestionRequest,
+    RetrievalRequest,
     AccessDeniedError,
     Components,
     DocumentInput,
@@ -111,25 +114,29 @@ async def main() -> None:
     scope = Scope(tenant_id="acme")
     async with RetrievalEngine(components=Components(access_policy=TeamPolicy())) as engine:
         await engine.ingest(
-            [
-                DocumentInput(
-                    id="vpn",
-                    metadata={"team": "network"},
-                    representations=[TextRepresentation(text="VPN setup guide")],
-                ),
-                DocumentInput(
-                    id="pay",
-                    metadata={"team": "finance"},
-                    representations=[TextRepresentation(text="Payroll setup guide")],
-                ),
-            ],
-            scope=scope,
-            principal="alice",
+            IngestionRequest(
+                documents=[
+                    DocumentInput(
+                        id="vpn",
+                        metadata={"team": "network"},
+                        representations=[TextRepresentation(text="VPN setup guide")],
+                    ),
+                    DocumentInput(
+                        id="pay",
+                        metadata={"team": "finance"},
+                        representations=[TextRepresentation(text="Payroll setup guide")],
+                    ),
+                ],
+                scope=scope,
+                principal="alice",
+            )
         )
-        result = await engine.retrieve("setup guide", scope=scope, principal="bob")
+        result = await engine.retrieve(
+            RetrievalRequest(query="setup guide", scope=scope, principal="bob")
+        )
         print([item.sources[0].document_id for item in result.evidence])  # ['vpn']
         try:
-            await engine.delete(["vpn"], scope=scope, principal="bob")
+            await engine.delete(DeleteRequest(document_ids=["vpn"], scope=scope, principal="bob"))
         except AccessDeniedError as exc:
             print(exc.details)
 

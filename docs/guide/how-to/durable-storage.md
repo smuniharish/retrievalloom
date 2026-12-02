@@ -54,7 +54,7 @@ Lifecycle settings control document history and physical erasure:
 - `purge_log_retention` controls how long shared-store erasure updates remain
   available to other engines.
 
-Use `engine.purge(ids, scope=...)` for immediate physical erasure. See
+Use `engine.purge(PurgeRequest(document_ids=ids, scope=...))` for immediate physical erasure. See
 [Generations and coverage](../concepts/lifecycle.md#deletion-erasure-and-retention)
 for the lifecycle behavior.
 

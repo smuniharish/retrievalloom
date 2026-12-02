@@ -13,8 +13,10 @@ from refresh_engine import (
     DiscoveryResult,
     RefreshConfig,
     RefreshEngine,
+    RefreshEngineConfig,
     RefreshMode,
     RefreshOperation,
+    RefreshRequest,
     Resource,
     ResourceSnapshot,
     ResourceSource,
@@ -49,7 +51,7 @@ from retrievalloom.storage.refresh_state import MetadataStateStore
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
 
-    from refresh_engine import PlanAction, RefreshRequest, RefreshResult
+    from refresh_engine import PlanAction, RefreshResult
 
     from retrievalloom.config import LifecycleConfig
     from retrievalloom.domain.base import Clock
@@ -155,20 +157,22 @@ class LifecycleCoordinator:
         self._scheduler: AsyncScheduler | None = None
         self._kicked: asyncio.Task[None] | None = None
         self._refresh = RefreshEngine(
-            _UnitSource(self),
-            _UnitOperation(self),
-            store=MetadataStateStore(store, _STATE_NAMESPACE),
-            config=RefreshConfig(
-                # refresh-engine schedules up to the ceiling; the limiter admits units.
-                max_concurrency=self._limiter.maximum,
-                retry=RetryConfig(
-                    max_attempts=config.max_attempts,
-                    initial_delay=0.05,
-                    max_delay=2.0,
-                    retryable_exceptions=RETRYABLE,
+            RefreshEngineConfig(
+                source=_UnitSource(self),
+                operation=_UnitOperation(self),
+                store=MetadataStateStore(store, _STATE_NAMESPACE),
+                config=RefreshConfig(
+                    # refresh-engine schedules up to the ceiling; the limiter admits units.
+                    max_concurrency=self._limiter.maximum,
+                    retry=RetryConfig(
+                        max_attempts=config.max_attempts,
+                        initial_delay=0.05,
+                        max_delay=2.0,
+                        retryable_exceptions=RETRYABLE,
+                    ),
+                    timeout=TimeoutConfig(),
                 ),
-                timeout=TimeoutConfig(),
-            ),
+            )
         )
 
     @property
@@ -224,11 +228,13 @@ class LifecycleCoordinator:
         """
         await self._evict_purged()
         if scope is None:
-            result = await self._refresh.refresh(mode=RefreshMode.FULL)
+            result = await self._refresh.refresh(RefreshRequest(mode=RefreshMode.FULL))
         else:
             result = await self._refresh.refresh(
-                mode=RefreshMode.TARGETED,
-                resource_ids=[resource_id(scope, unit) for unit in self._units],
+                RefreshRequest(
+                    mode=RefreshMode.TARGETED,
+                    resource_ids=frozenset(resource_id(scope, unit) for unit in self._units),
+                )
             )
         await self._settle_tasks(scope, result)
         if result.errors:

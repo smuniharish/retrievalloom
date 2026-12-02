@@ -9,7 +9,7 @@ from collections import deque
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import BeforeValidator, Field, model_validator
-from resourcera import ResourceError
+from resourcera import ConcurrencyRecommendationRequest, ResourceError
 
 from retrievalloom._logging import get_logger
 from retrievalloom.domain.base import FrozenModel
@@ -270,7 +270,9 @@ class AdaptiveLimiter:
             return
         try:
             recommendation = await manager.recommend_concurrency(
-                requirements, min_concurrency=1, max_concurrency=self._maximum
+                ConcurrencyRecommendationRequest(
+                    requirements=requirements, min_concurrency=1, max_concurrency=self._maximum
+                )
             )
         except ResourceError as exc:
             self._reason = f"holding: resource data unavailable ({type(exc).__name__})"

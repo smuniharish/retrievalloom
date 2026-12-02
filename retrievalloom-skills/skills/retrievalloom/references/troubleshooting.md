@@ -15,7 +15,7 @@ for warning in result.warnings:
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `partial` with `index_missing` right after startup | In-memory indexes are rebuilt by the first background round | `LifecycleConfig(wait_for_rebuild=True)`, or `await engine.run_lifecycle_once(scope)` after opening |
+| `partial` with `index_missing` right after startup | In-memory indexes are rebuilt by the first background round | `LifecycleConfig(wait_for_rebuild=True)`, or `await engine.run_lifecycle_once(LifecycleRoundRequest(scope=scope))` after opening |
 | Documents not found right after `ingest` | `index_wait="none"`, or an `index_wait_timeout` warning on the report | Wait for coverage in `status()`, or keep `index_wait="all"` |
 | Keyword method never matches | No terms under the `keywords` metadata field | Add `metadata={"keywords": [...]}` or configure a keyword dictionary |
 | `method_unavailable` for `dense` | No embedding model | Pass `Components(embedding=...)`, or ignore the `info` warning |

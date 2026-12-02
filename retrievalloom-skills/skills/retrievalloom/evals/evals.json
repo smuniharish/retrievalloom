@@ -32,7 +32,7 @@
     {
       "id": 3,
       "prompt": "We run RetrievalLoom on PostgreSQL with two app servers. A customer invoked GDPR erasure for documents doc-17 and doc-18 in tenant 'acme'. Write the function that erases them and tells us what was erased.",
-      "expected_output": "An async function that calls engine.purge([...], scope=Scope(tenant_id='acme')), returns or logs PurgeReport.purged and not_found, retries on retryable errors because purge is idempotent, and explains that the other server evicts the documents from its in-memory indexes at its next lifecycle round through the purge log.",
+      "expected_output": "An async function that calls engine.purge(PurgeRequest(document_ids=(...), scope=Scope(tenant_id='acme'))), returns or logs PurgeReport.purged and not_found, retries on retryable errors because purge is idempotent, and explains that the other server evicts the documents from its in-memory indexes at its next lifecycle round through the purge log.",
       "files": [],
       "assertions": [
         "Uses engine.purge, not engine.delete, for erasure",
@@ -45,7 +45,7 @@
     {
       "id": 4,
       "prompt": "We have a year of documents in RetrievalLoom with a data_dir and now want semantic search. I wrote an embedding adapter class already (my_embedding.Embedder). Turn on dense retrieval for the existing documents without re-ingesting, and make the deploy script wait until it's ready.",
-      "expected_output": "Passes Components(embedding=Embedder()) to the engine, then calls engine.backfill(scope=..., channels=['index'], methods=['dense']) and engine.wait_for(ref, timeout=...), checks the task state, and explains that requests skip dense with index_missing or partial_coverage until it finishes.",
+      "expected_output": "Passes Components(embedding=Embedder()) to the engine, then calls engine.backfill(BackfillRequest(scope=..., channels=('index',), methods=('dense',))) and engine.wait_for(TaskWaitRequest(task=ref, timeout=...)), checks the task state, and explains that requests skip dense with index_missing or partial_coverage until it finishes.",
       "files": [],
       "assertions": [
         "Passes the embedding adapter as Components(embedding=...)",

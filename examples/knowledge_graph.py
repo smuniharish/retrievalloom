@@ -26,13 +26,18 @@ from retrievalloom import (
     ChannelsConfig,
     Components,
     DocumentInput,
+    EngineConfig,
     GraphChannelConfig,
+    GraphDirection,
+    IngestionRequest,
     LifecycleConfig,
     RerankingConfig,
     RetrievalConfig,
     RetrievalExecutionConfig,
+    RetrievalRequest,
     Scope,
     SourceDescriptor,
+    StatusRequest,
     TextRepresentation,
     create_retrieval_engine,
 )
@@ -74,26 +79,37 @@ async def main() -> None:
         )
     print(f"graph store: {'neo4j' if store else 'ladybug (embedded)'}")
     engine = create_retrieval_engine(
-        retrieval=RetrievalConfig(
-            channels=ChannelsConfig(graph=GraphChannelConfig(enabled=True, depth=2)),
-            reranking=RerankingConfig(enabled=False),
+        EngineConfig(
+            retrieval=RetrievalConfig(
+                channels=ChannelsConfig(
+                    graph=GraphChannelConfig(
+                        # Who operates X follows OPERATES edges backwards, so walk both ways.
+                        enabled=True,
+                        depth=2,
+                        direction=GraphDirection.BOTH,
+                    )
+                ),
+                reranking=RerankingConfig(enabled=False),
+            ),
+            lifecycle=LifecycleConfig(background=False),
         ),
         components=Components(
             graph_extractor=CapitalizedEntityExtractor(entity_types=TYPES),
             graph_normalizer=AliasGraphNormalizer(ALIASES, entity_types=TYPES),
             graph_store=store,
         ),
-        lifecycle=LifecycleConfig(background=False),
     )
     try:
         async with engine:
-            await engine.ingest(notes(), scope=SCOPE)
-            status = await engine.status(scope=SCOPE)
+            await engine.ingest(IngestionRequest(documents=notes(), scope=SCOPE))
+            status = await engine.status(StatusRequest(scope=SCOPE))
             print(f"graph coverage: {status.coverage.get('graph.graph', {})}")
 
             question = "Who operates Postgres and where is it hosted?"
             graph_only = RetrievalExecutionConfig(index=False)
-            result = await engine.retrieve(question, scope=SCOPE, top_k=8, config=graph_only)
+            result = await engine.retrieve(
+                RetrievalRequest(query=question, scope=SCOPE, top_k=8, execution=graph_only)
+            )
             print(f"\nQ: {question} (graph channel only)")
             names = {s.object_id: s.text for item in result.evidence for s in item.segments}
             for item in result.evidence:
@@ -110,7 +126,7 @@ async def main() -> None:
             question = (
                 "Which team leads the database behind Checkout and what happened in the incident?"
             )
-            result = await engine.retrieve(question, scope=SCOPE, top_k=6)
+            result = await engine.retrieve(RetrievalRequest(query=question, scope=SCOPE, top_k=6))
             print(f"\nQ: {question} (graph + index fused)")
             for rank, item in enumerate(result.evidence, start=1):
                 channels = sorted({hit.method.channel.value for hit in item.provenance.hits})

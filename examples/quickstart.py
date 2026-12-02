@@ -15,8 +15,11 @@ from _shared import methods, quiet_logs
 
 from retrievalloom import (
     DocumentInput,
+    EngineConfig,
     Eq,
+    IngestionRequest,
     LifecycleConfig,
+    RetrievalRequest,
     Scope,
     SourceDescriptor,
     TextRepresentation,
@@ -47,12 +50,16 @@ async def main() -> None:
     ]
 
     # background=False: no scheduler task; ingest indexes in the foreground (index_wait=all).
-    async with create_retrieval_engine(lifecycle=LifecycleConfig(background=False)) as engine:
-        report = await engine.ingest(documents, scope=scope)
+    async with create_retrieval_engine(
+        EngineConfig(lifecycle=LifecycleConfig(background=False))
+    ) as engine:
+        report = await engine.ingest(IngestionRequest(documents=documents, scope=scope))
         outcomes = {outcome.value: count for outcome, count in report.outcomes.items()}
         print(f"ingested: {outcomes}")
 
-        result = await engine.retrieve("asyncio event loop with coroutines", scope=scope)
+        result = await engine.retrieve(
+            RetrievalRequest(query="asyncio event loop with coroutines", scope=scope)
+        )
         print(f"status: {result.status.value}")
         print(f"warnings: {[warning.code.value for warning in result.warnings]}")
         for rank, item in enumerate(result.evidence, start=1):
@@ -73,7 +80,7 @@ async def main() -> None:
             print(f"   stages:  {[stage.stage for stage in item.provenance.stage_trail]}")
 
         german = await engine.retrieve(
-            "event loop", scope=scope, filters=Eq(field="lang", value="de")
+            RetrievalRequest(query="event loop", scope=scope, filters=Eq(field="lang", value="de"))
         )
         print(f"lang=de filter: {[item.sources[0].document_id for item in german.evidence]}")
 

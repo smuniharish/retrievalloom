@@ -198,6 +198,26 @@ class ChunksRepresentation(_RepresentationBase):
         ids = [chunk.local_id for chunk in self.chunks if chunk.local_id is not None]
         if len(ids) != len(set(ids)):
             raise ValueError("chunk local_id values must be unique")
+        object_keys = [
+            chunk.local_id if chunk.local_id is not None else str(position)
+            for position, chunk in enumerate(self.chunks)
+        ]
+        if len(object_keys) != len(set(object_keys)):
+            raise ValueError("chunk local_id collides with a generated identity")
+        parents = {chunk.local_id: chunk.parent_local_id for chunk in self.chunks if chunk.local_id}
+        for chunk in self.chunks:
+            if chunk.parent_local_id is not None and chunk.parent_local_id not in parents:
+                raise ValueError("chunk parent_local_id must reference a local_id")
+        completed: set[str] = set()
+        for local_id in parents:
+            path: set[str] = set()
+            current: str | None = local_id
+            while current is not None and current not in completed:
+                if current in path:
+                    raise ValueError("chunk parent_local_id relationships must be acyclic")
+                path.add(current)
+                current = parents[current]
+            completed.update(path)
         return self
 
 
@@ -206,6 +226,25 @@ class StructureRepresentation(_RepresentationBase):
 
     kind: Literal["structure"] = "structure"
     root: StructureNodeInput
+
+    @model_validator(mode="after")
+    def _check_node_ids(self) -> StructureRepresentation:
+        keys: set[str] = set()
+        stack = [(self.root, "0", frozenset())]
+        while stack:
+            node, path, ancestors = stack.pop()
+            if id(node) in ancestors:
+                raise ValueError("structure nodes must be acyclic")
+            key = node.local_id if node.local_id is not None else path
+            if key in keys:
+                raise ValueError("structure node identities must be unique")
+            keys.add(key)
+            node_ancestors = ancestors | {id(node)}
+            stack.extend(
+                (child, f"{path}.{position}", node_ancestors)
+                for position, child in enumerate(node.children)
+            )
+        return self
 
 
 class GraphRepresentation(_RepresentationBase):
@@ -231,17 +270,14 @@ Representation = Annotated[
 class DocumentInput(VersionedModel):
     """One document appearance submitted by the application.
 
-    Every representation is validated, hashed and stored with the version, but each
-    channel indexes exactly one of them:
+    Every representation is validated, hashed and stored with the version. At most one
+    representation of each kind is accepted. Each channel indexes one representation:
 
-    - index channel: the first ``chunks`` representation, otherwise the first ``text``
+    - index channel: the ``chunks`` representation, otherwise the ``text``
       representation (indexed as a single chunk);
-    - structure channel: the first ``structure`` representation;
-    - graph channel: the first ``graph`` representation, otherwise the app's graph
+    - structure channel: the ``structure`` representation;
+    - graph channel: the ``graph`` representation, otherwise the app's graph
       extractor runs on the index channel's representation.
-
-    Further representations of the same kind are kept (and change the content hash)
-    but are not retrievable.
     """
 
     id: Identifier = Field(alias="_id")
@@ -259,6 +295,9 @@ class DocumentInput(VersionedModel):
         ids = [representation.representation_id for representation in self.representations]
         if len(ids) != len(set(ids)):
             raise ValueError("representation_id values must be unique within a document")
+        kinds = [representation.kind for representation in self.representations]
+        if len(kinds) != len(set(kinds)):
+            raise ValueError("representation kind values must be unique within a document")
         return self
 
     def representation(self, representation_id: str) -> Representation | None:
