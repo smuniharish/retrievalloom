@@ -25,7 +25,7 @@ for warning in result.warnings:
 | Fewer results than `top_k` with a filter | Graph or structure filtered after search (`filter_post_applied`, `filter_underfetch`) | Raise `filter_overfetch` or `candidate_k` for those channels |
 | `ValidationError` naming `exceeds limits.max_...` | A setting is above its `EngineLimits` bound | Raise that field in `EngineConfig(limits=EngineLimits(...))` |
 | Another tenant's documents missing | Scopes are isolated | Expected; never query across scopes |
-| `ResourceAdmissionError` under load | The offloader could not reserve memory or CPU in time (`details["reason"]` says why) | For `"unknown or stale"` readings, cap CPU-bound work with `OffloaderConfig.max_cpu_jobs`; otherwise lower `memory_per_job`, raise `admission_wait_timeout`, or reduce concurrency |
+| `ResourceAdmissionError` under load | The offloader could not reserve memory or CPU in time (`details["reason"]` says why; `details["timed_out"]` marks backpressure) | Timeouts citing `"unknown or stale"` mean busy Python threads starve the process: move CPU-bound app work to processes, or set `OffloaderConfig.max_cpu_jobs` with a fixed `max_workers`; otherwise lower `memory_per_job`, raise `admission_wait_timeout`, or reduce concurrency |
 | Qdrant local directory is locked | Local mode opens in one process | Close the other engine, or use a Qdrant server |
 | `BackendUnavailableError` opening the graph | Another process holds the LadybugDB file | One owner process, or a server graph store |
 | `DLL load failed while importing _lbug` on Windows | The `ladybug` wheel needs OpenSSL 3 DLLs from the interpreter | Use a uv-managed Python, or put OpenSSL 3 DLLs on the DLL path |

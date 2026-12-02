@@ -7,16 +7,33 @@ control. RetrievalLoom uses it in the
 [offloader](../guide/concepts/offloading.md): before a blocking job starts in a
 thread, the job reserves capacity from a resourcera `ResourceManager`. A job that waits longer than
 `OffloaderConfig.admission_wait_timeout` fails with `ResourceAdmissionError`;
-its `details["reason"]` carries resourcera's rejection reason.
+its `details["reason"]` carries resourcera's rejection reason and
+`details["timed_out"]` whether the wait ran out.
 
 !!! note "Busy hosts and stale readings"
-    Admission needs a fresh memory reading. resourcera samples in a thread, so
-    many CPU-bound Python threads competing for the GIL can delay a sample; in a
-    measurement on a 20-core Windows host, readings went stale for up to 2 s with
-    20 busy threads and up to 22 s with 40. The derived default wait rides out a
-    delayed or abandoned sample. If rejections still report
-    `"unknown or stale"`, cap CPU-bound work with `max_cpu_jobs` rather than
-    raising the wait.
+    Admission needs a fresh memory reading. Under CPU pressure resourcera samples
+    every two intervals and a reading stays fresh for exactly two, so any delay in
+    taking a sample leaves memory capacity briefly `"unknown or stale"`. Busy
+    Python threads in the same process cause that delay by competing for the GIL.
+    The derived default wait rides it out. Measured on a 20-core Windows host with
+    4 callers and busy application threads, over 45 s per row:
+
+    | Busy threads | Rejected, old 5 s wait | Rejected, derived 13 s wait |
+    | --- | --- | --- |
+    | 8 | 0 of 78 | 0 of 65 |
+    | 12 | 12 of 35 | 0 of 34 |
+    | 16 | 12 of 29 | 0 of 24 |
+    | 20 | 12 of 22 | 4 of 16 |
+    | 24 | 16 of 25 | 8 of 12 |
+
+    From about one busy thread per core, the whole process is starved, including
+    the event loop: 50 ms jobs then take over 10 s to be admitted. Rejections there
+    are backpressure (`timed_out` is true) that a longer wait would only turn into
+    latency. With `max_workers="auto"` the engine's own CPU-bound jobs stay low
+    (at most 3 ran at once with 64 concurrent callers in the same measurement, with
+    no rejections), so such contention comes from application threads. Run CPU-bound
+    Python work in processes, or cap the engine's jobs with `max_cpu_jobs` when
+    `max_workers` is a fixed number.
 
 ## Let the engine manage it
 
