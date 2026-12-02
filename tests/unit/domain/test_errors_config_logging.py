@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import inspect
 import logging
 from typing import Any
@@ -14,7 +15,10 @@ import retrievalloom
 from retrievalloom import errors
 from retrievalloom._logging import ROOT_LOGGER_NAME, get_logger
 from retrievalloom.config import (
+    Components,
     EngineConfig,
+    EngineResources,
+    EngineSetup,
     IndexChannelConfig,
     IngestionConfig,
     MethodConfig,
@@ -22,6 +26,7 @@ from retrievalloom.config import (
     TenantPolicy,
 )
 from retrievalloom.domain.records import Channel
+from retrievalloom.engine import RetrievalEngine, create_retrieval_engine
 
 ERROR_CLASSES = [
     cls
@@ -194,3 +199,48 @@ def test_package_exports_resolve() -> None:
     assert missing == []
     assert isinstance(retrievalloom.__version__, str)
     assert retrievalloom.__version__
+
+
+# --- engine setup ----------------------------------------------------------------------
+
+
+def test_engine_setup_is_frozen_and_both_entry_points_use_it() -> None:
+    config = EngineConfig(log_content=True)
+    components = Components()
+    resources = EngineResources()
+    setup = EngineSetup(
+        config=config, components=components, resources=resources, engine_id="search-1"
+    )
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        setup.engine_id = "other"  # type: ignore[misc]
+    for engine in (RetrievalEngine(setup), create_retrieval_engine(setup)):
+        assert engine.setup is setup
+        assert engine.config is config
+        assert engine.engine_id == "search-1"
+    assert RetrievalEngine(EngineSetup()).engine_id.startswith("engine_")
+
+
+@pytest.mark.parametrize(
+    ("fields", "error"),
+    [
+        ({"config": RetrievalConfig()}, TypeError),
+        ({"components": None}, TypeError),
+        ({"resources": {}}, TypeError),
+        ({"engine_id": ""}, ValueError),
+        ({"engine_id": " padded"}, ValueError),
+        ({"engine_id": 7}, ValueError),
+    ],
+)
+def test_engine_setup_rejects_invalid_fields(
+    fields: dict[str, Any], error: type[Exception]
+) -> None:
+    with pytest.raises(error):
+        EngineSetup(**fields)
+
+
+@pytest.mark.parametrize("argument", [EngineConfig(), None, Components()])
+def test_engine_requires_an_engine_setup(argument: Any) -> None:
+    with pytest.raises(TypeError, match="EngineSetup"):
+        RetrievalEngine(argument)
+    with pytest.raises(TypeError, match="EngineSetup"):
+        create_retrieval_engine(argument)

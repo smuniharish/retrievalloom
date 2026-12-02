@@ -44,7 +44,7 @@ from tests.live.conftest import drop_collections, running_engine
 from tests.unit.retrieval import channel_scenarios as scenarios
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
     from pathlib import Path
 
     from retrievalloom import RetrievalEngine
@@ -73,7 +73,7 @@ def _opener(run: ComboRun) -> scenarios.Opener:
     @contextlib.asynccontextmanager
     async def open_engine(
         channels: frozenset[str], lifecycle: LifecycleConfig
-    ) -> AsyncIterator[RetrievalEngine]:
+    ) -> AsyncGenerator[RetrievalEngine, None]:
         components = Components(
             metadata_store=run.metadata_store(),
             vector_store=run.vector_store(),

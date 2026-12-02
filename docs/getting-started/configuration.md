@@ -8,13 +8,15 @@ lists every field.
 
 ## Create a configured engine
 
-An engine takes three arguments, all optional:
+An engine takes one argument, an immutable `EngineSetup`. All of its fields are
+optional:
 
-| Argument | Type | Holds |
+| Field | Type | Holds |
 | --- | --- | --- |
 | `config` | `EngineConfig` | Settings: `ingestion`, `retrieval`, `lifecycle`, `offloader`, `limits`, `health_timeout`, `log_content` |
 | `components` | `Components` | Your own components. `None` fields select the defaults. |
 | `resources` | `EngineResources` | Application-owned infrastructure: `data_dir`, `resource_manager`, `executor`, `xai_runtime`, `metrics` |
+| `engine_id` | `str \| None` | Name used in logs, leases and instance registration. `None` generates one. |
 
 Configuration objects are immutable Pydantic models that reject unknown
 fields, so a typo fails at once instead of being ignored. Build them once and
@@ -27,6 +29,7 @@ from retrievalloom import (
     ChannelsConfig,
     EngineConfig,
     EngineResources,
+    EngineSetup,
     FusionConfig,
     IndexChannelConfig,
     IngestionConfig,
@@ -50,12 +53,14 @@ config = EngineConfig(
     ),
     lifecycle=LifecycleConfig(poll_interval=1.0),
 )
-engine = RetrievalEngine(config, resources=EngineResources(data_dir=Path("rl-data")))
+engine = RetrievalEngine(
+    EngineSetup(config=config, resources=EngineResources(data_dir=Path("rl-data")))
+)
 ```
 
-`create_retrieval_engine(config, components=..., resources=...)` builds the
-same engine. Configuration always travels as one `EngineConfig`; components
-and resources are explicit injections that the application keeps owning.
+`create_retrieval_engine(setup)` builds the same engine. Configuration always
+travels as one `EngineConfig` inside the setup; components and resources are
+explicit injections that the application keeps owning.
 
 `EngineConfig.health_timeout` (default `5` seconds) bounds each component
 check that `health()` runs. Raise it when a remote backend answers health

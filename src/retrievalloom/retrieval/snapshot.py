@@ -174,7 +174,7 @@ class SnapshotReader:
             method.name: reads.generations[method.unit.key(scope)] for method in plan.methods
         }
         counts = reads.counts
-        active = int(reads.documents.get(DocumentState.ACTIVE.value, 0))
+        active = reads.documents.get(DocumentState.ACTIVE.value, 0)
         snapshot = Snapshot(
             seq=seq,
             active_documents=active,

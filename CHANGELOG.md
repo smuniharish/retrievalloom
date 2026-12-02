@@ -37,8 +37,12 @@ intentionally not backward compatible; see "Migration from 0.2" below.
 
 ### Changed
 
-- `create_retrieval_engine(config: EngineConfig | None = None, *, components,
-  resources, engine_id)` takes one configuration object.
+- An engine is built from one frozen `EngineSetup(config=..., components=...,
+  resources=..., engine_id=...)`, passed as the only argument to either
+  `RetrievalEngine(setup)` or `create_retrieval_engine(setup)`. Every field has
+  a default, so `EngineSetup()` gives an all-defaults engine. A field of the
+  wrong type or an invalid `engine_id` fails when the setup is built. The
+  engine exposes the setup as `engine.setup`.
 - `RetrievalEngine.close()` stops admitting operations, drains active ones
   within `shutdown_timeout`, cancels and awaits the rest, and only then closes
   the components the engine owns. Injected components are never closed.
@@ -69,10 +73,15 @@ intentionally not backward compatible; see "Migration from 0.2" below.
 
 ### Removed
 
-- Keyword-argument forms of every public engine method, and the separate
-  factory parameters replaced by `EngineConfig`.
+- Keyword-argument forms of every public engine method.
+- The configuration keywords of `create_retrieval_engine` (`ingestion=`,
+  `retrieval=`, `lifecycle=`, `offloader=`, `limits=`, `health_timeout=`,
+  `log_content=`) and its `components=`, `resources=` and `engine_id=`
+  keywords, plus the positional `config, components, resources` and
+  `engine_id=` arguments of `RetrievalEngine`. Both take one `EngineSetup`.
 - The hash-based and near-duplicate deduplicators that merged independent sources.
-- The legacy tenant offloading-limit alias.
+- The `max_concurrent_cpu_jobs` alias of
+  `TenantPolicy.max_concurrent_offloaded_jobs`.
 
 ### Migration from 0.2
 
@@ -80,8 +89,15 @@ intentionally not backward compatible; see "Migration from 0.2" below.
   becomes `engine.retrieve(RetrievalRequest(query=query, scope=s))`, and
   `engine.ingest(docs, scope=s)` becomes
   `engine.ingest(IngestionRequest(documents=docs, scope=s))`.
-- Pass settings as `create_retrieval_engine(EngineConfig(retrieval=...,
-  storage=...))`.
+- Move factory keywords into one `EngineSetup`:
+  `create_retrieval_engine(retrieval=r, lifecycle=l, components=c,
+  resources=res, engine_id="search")` becomes
+  `create_retrieval_engine(EngineSetup(config=EngineConfig(retrieval=r,
+  lifecycle=l), components=c, resources=res, engine_id="search"))`, and
+  `RetrievalEngine(config, components)` becomes
+  `RetrievalEngine(EngineSetup(config=config, components=components))`.
+- Rename `TenantPolicy(max_concurrent_cpu_jobs=n)` to
+  `TenantPolicy(max_concurrent_offloaded_jobs=n)`.
 - Graph traversal now follows relationship direction (`outgoing` by default).
   Set `GraphChannelConfig(direction=GraphDirection.BOTH)` for the previous
   undirected walk, or declare relationships with `directed=False`.

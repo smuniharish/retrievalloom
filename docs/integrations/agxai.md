@@ -14,10 +14,10 @@ only while an agxai run is active:
 
 ```python
 from agxai import XAIRuntime
-from retrievalloom import RetrievalRequest, EngineResources, RetrievalEngine
+from retrievalloom import EngineResources, EngineSetup, RetrievalEngine, RetrievalRequest
 
 runtime = XAIRuntime(application_id="support-bot", tenant_id="acme")
-engine = RetrievalEngine(resources=EngineResources(xai_runtime=runtime))
+engine = RetrievalEngine(EngineSetup(resources=EngineResources(xai_runtime=runtime)))
 
 async with engine:
     run = await runtime.start_run()

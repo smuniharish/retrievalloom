@@ -9,9 +9,9 @@ when the engine closes.
 ```python
 from pathlib import Path
 
-from retrievalloom import EngineResources, create_retrieval_engine
+from retrievalloom import EngineResources, EngineSetup, create_retrieval_engine
 
-engine = create_retrieval_engine(resources=EngineResources(data_dir=Path("var/rl")))
+engine = create_retrieval_engine(EngineSetup(resources=EngineResources(data_dir=Path("var/rl"))))
 ```
 
 | What | Where | Created when |
@@ -29,11 +29,11 @@ engine never deletes `data_dir`.
 ## Tune SQLite
 
 ```python
-from retrievalloom import Components
+from retrievalloom import Components, EngineSetup
 from retrievalloom.storage.sqlite import SQLiteMetadataStore
 
 store = SQLiteMetadataStore("var/metadata.db", synchronous="FULL", busy_timeout_ms=30_000)
-engine = create_retrieval_engine(components=Components(metadata_store=store))
+engine = create_retrieval_engine(EngineSetup(components=Components(metadata_store=store)))
 async with engine:
     ...
 await store.close()
@@ -50,16 +50,18 @@ schema, and a Qdrant server rather than local mode:
 ```python
 import os
 
-from retrievalloom import Components, PostgresMetadataStore, create_retrieval_engine
+from retrievalloom import Components, EngineSetup, PostgresMetadataStore, create_retrieval_engine
 from retrievalloom.index.vector import QdrantVectorStore
 
 metadata_store = PostgresMetadataStore(os.environ["RETRIEVALLOOM_DSN"], schema="retrievalloom")
 vector_store = QdrantVectorStore(url=os.environ["RETRIEVALLOOM_QDRANT_URL"])
 engine = create_retrieval_engine(
-    components=Components(
-        metadata_store=metadata_store,
-        embedding=my_embedding,  # your EmbeddingModelABC instance
-        vector_store=vector_store,
+    EngineSetup(
+        components=Components(
+            metadata_store=metadata_store,
+            embedding=my_embedding,  # your EmbeddingModelABC instance
+            vector_store=vector_store,
+        )
     )
 )
 async with engine:

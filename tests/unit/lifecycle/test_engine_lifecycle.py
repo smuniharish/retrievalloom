@@ -9,6 +9,7 @@ from retrievalloom import (
     DeleteRequest,
     DocumentInput,
     EngineConfig,
+    EngineSetup,
     IngestionRequest,
     LifecycleConfig,
     PurgeReport,
@@ -37,8 +38,10 @@ SCOPE = Scope(tenant_id="acme")
 
 def engine(data_dir: Path) -> RetrievalEngine:
     return create_retrieval_engine(
-        EngineConfig(lifecycle=LifecycleConfig(background=False)),
-        resources=EngineResources(resource_manager=shared_manager(), data_dir=data_dir),
+        EngineSetup(
+            config=EngineConfig(lifecycle=LifecycleConfig(background=False)),
+            resources=EngineResources(resource_manager=shared_manager(), data_dir=data_dir),
+        )
     )
 
 
@@ -107,8 +110,10 @@ async def test_wait_for_rebuild_serves_complete_results_right_after_a_restart(
 
     def background_engine() -> RetrievalEngine:
         return create_retrieval_engine(
-            EngineConfig(lifecycle=lifecycle),
-            resources=EngineResources(resource_manager=shared_manager(), data_dir=tmp_path),
+            EngineSetup(
+                config=EngineConfig(lifecycle=lifecycle),
+                resources=EngineResources(resource_manager=shared_manager(), data_dir=tmp_path),
+            )
         )
 
     async with background_engine() as first:

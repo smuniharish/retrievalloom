@@ -40,11 +40,19 @@ the engine wires it automatically from `RerankingConfig`:
 ```python
 from pathlib import Path
 
-from retrievalloom import EngineConfig, RerankingConfig, RetrievalConfig, create_retrieval_engine
+from retrievalloom import (
+    EngineConfig,
+    EngineSetup,
+    RerankingConfig,
+    RetrievalConfig,
+    create_retrieval_engine,
+)
 
 engine = create_retrieval_engine(
-    EngineConfig(
-        retrieval=RetrievalConfig(reranking=RerankingConfig(model_dir=Path("models/flashrank")))
+    EngineSetup(
+        config=EngineConfig(
+            retrieval=RetrievalConfig(reranking=RerankingConfig(model_dir=Path("models/flashrank")))
+        )
     )
 )
 ```
@@ -172,14 +180,15 @@ import asyncio
 from collections.abc import Sequence
 
 from retrievalloom import (
-    IngestionRequest,
-    RetrievalRequest,
     Components,
     DocumentInput,
     EngineConfig,
+    EngineSetup,
+    IngestionRequest,
     NLIConfig,
     RetrievalConfig,
     RetrievalEngine,
+    RetrievalRequest,
     Scope,
     TextRepresentation,
 )
@@ -229,7 +238,9 @@ class NegationNLI(NLIABC):
 async def main() -> None:
     scope = Scope(tenant_id="acme")
     config = EngineConfig(retrieval=RetrievalConfig(nli=NLIConfig(enabled=True)))
-    async with RetrievalEngine(config, Components(nli=NegationNLI())) as engine:
+    async with RetrievalEngine(
+        EngineSetup(config=config, components=Components(nli=NegationNLI()))
+    ) as engine:
         await engine.ingest(
             IngestionRequest(
                 documents=[

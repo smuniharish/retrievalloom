@@ -43,11 +43,12 @@ from collections.abc import Mapping
 
 from refresh_engine import MetricsSink
 from retrievalloom import (
-    IngestionRequest,
-    RetrievalRequest,
     DocumentInput,
     EngineResources,
+    EngineSetup,
+    IngestionRequest,
     RetrievalEngine,
+    RetrievalRequest,
     Scope,
     TextRepresentation,
 )
@@ -67,7 +68,9 @@ class PrintMetrics(MetricsSink):
 
 async def main() -> None:
     scope = Scope(tenant_id="acme")
-    async with RetrievalEngine(resources=EngineResources(metrics=PrintMetrics())) as engine:
+    async with RetrievalEngine(
+        EngineSetup(resources=EngineResources(metrics=PrintMetrics()))
+    ) as engine:
         await engine.ingest(
             IngestionRequest(
                 documents=[

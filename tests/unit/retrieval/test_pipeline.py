@@ -24,6 +24,7 @@ from retrievalloom import (
     DeleteRequest,
     DocumentInput,
     EngineLimits,
+    EngineSetup,
     Eq,
     FuzzyConfig,
     GraphChannelConfig,
@@ -716,8 +717,10 @@ async def test_log_content_includes_query() -> None:
     from tests.support import shared_manager
 
     engine = RetrievalEngine(
-        EngineConfig(lifecycle=LifecycleConfig(background=False), log_content=True),
-        resources=EngineResources(resource_manager=shared_manager()),
+        EngineSetup(
+            config=EngineConfig(lifecycle=LifecycleConfig(background=False), log_content=True),
+            resources=EngineResources(resource_manager=shared_manager()),
+        )
     )
     async with engine:
         await engine.ingest(IngestionRequest(documents=DOCS, scope=ACME))

@@ -27,6 +27,7 @@ from retrievalloom import (
     Components,
     DocumentInput,
     EngineConfig,
+    EngineSetup,
     IngestionRequest,
     LifecycleConfig,
     RerankingConfig,
@@ -92,17 +93,19 @@ def location(item: Any) -> str:
 async def main() -> None:
     quiet_logs()
     engine = create_retrieval_engine(
-        EngineConfig(
-            retrieval=RetrievalConfig(
-                channels=ChannelsConfig(structure=StructureChannelConfig(enabled=True)),
-                reranking=RerankingConfig(enabled=False),
+        EngineSetup(
+            config=EngineConfig(
+                retrieval=RetrievalConfig(
+                    channels=ChannelsConfig(structure=StructureChannelConfig(enabled=True)),
+                    reranking=RerankingConfig(enabled=False),
+                ),
+                lifecycle=LifecycleConfig(background=False),
             ),
-            lifecycle=LifecycleConfig(background=False),
-        ),
-        components=Components(
-            tokenizer=StemmingTokenizer(),
-            consolidator=DocumentDiversityConsolidator(max_per_document=2),
-        ),
+            components=Components(
+                tokenizer=StemmingTokenizer(),
+                consolidator=DocumentDiversityConsolidator(max_per_document=2),
+            ),
+        )
     )
     async with engine:
         await engine.ingest(IngestionRequest(documents=corpus(), scope=SCOPE))

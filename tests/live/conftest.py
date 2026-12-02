@@ -15,14 +15,21 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from retrievalloom import EngineConfig, EngineResources, LifecycleConfig, create_retrieval_engine
+from retrievalloom import (
+    Components,
+    EngineConfig,
+    EngineResources,
+    EngineSetup,
+    LifecycleConfig,
+    create_retrieval_engine,
+)
 from retrievalloom.domain.hashing import random_id
 from tests.support import shared_manager
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator
 
-    from retrievalloom import Components, RetrievalEngine
+    from retrievalloom import RetrievalEngine
 
 LIVE_DIR = Path(__file__).parent
 # Live tests load models only from RL_TEST_MODELS_DIR; never let a library download one.
@@ -94,16 +101,18 @@ def make_engine(
     """
     layers.setdefault("lifecycle", LifecycleConfig(background=False))
     return create_retrieval_engine(
-        EngineConfig(**layers),
-        components=components,
-        resources=EngineResources(resource_manager=shared_manager(), data_dir=data_dir),
+        EngineSetup(
+            config=EngineConfig(**layers),
+            components=components or Components(),
+            resources=EngineResources(resource_manager=shared_manager(), data_dir=data_dir),
+        )
     )
 
 
 @asynccontextmanager
 async def running_engine(
     components: Components, data_dir: Path | None = None, **layers: Any
-) -> AsyncIterator[RetrievalEngine]:
+) -> AsyncGenerator[RetrievalEngine, None]:
     """Initialised engine; the supplied (application-owned) components are closed after it."""
     try:
         async with make_engine(data_dir, components=components, **layers) as engine:

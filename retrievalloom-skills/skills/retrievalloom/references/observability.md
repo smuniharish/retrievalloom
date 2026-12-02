@@ -23,7 +23,7 @@ logging.getLogger("retrievalloom").setLevel(logging.INFO)
   `retrieval_completed`, `reranker_unavailable`, `startup_rebuild_timeout`,
   and `lifecycle_round_errors`.
 - Query and document text are not logged unless
-  `create_retrieval_engine(log_content=True)`.
+  `EngineConfig(log_content=True)`.
 
 ## Check health and progress
 
@@ -54,10 +54,10 @@ and deletions into the active agxai run:
 ```python
 from agxai import XAIRuntime
 
-from retrievalloom import RetrievalRequest, EngineResources, create_retrieval_engine
+from retrievalloom import EngineResources, EngineSetup, RetrievalRequest, create_retrieval_engine
 
 runtime = XAIRuntime(application_id="support-bot", tenant_id="acme")
-engine = create_retrieval_engine(resources=EngineResources(xai_runtime=runtime))
+engine = create_retrieval_engine(EngineSetup(resources=EngineResources(xai_runtime=runtime)))
 
 async with engine:
     run = await runtime.start_run()

@@ -12,9 +12,8 @@ import structlog
 
 from retrievalloom._logging import get_logger
 from retrievalloom.config import (
-    Components,
     EngineConfig,
-    EngineResources,
+    EngineSetup,
     GraphChannelConfig,
     IndexWait,
     IngestionConfig,
@@ -181,28 +180,24 @@ class RetrievalEngine:
 
     Holds all state (no module-level registries), so several engines can coexist. Use
     ``async with engine:`` or call :meth:`initialize` and :meth:`close` explicitly.
-    Components passed in ``components`` and infrastructure in ``resources`` stay
+    Components in ``setup.components`` and infrastructure in ``setup.resources`` stay
     application-owned: the engine initialises them but never closes them.
 
     Args:
-        config: Complete engine configuration.
-        components: Pluggable components (``None`` fields select defaults).
-        resources: Application-owned infrastructure.
-        engine_id: Identifier used in logs, leases and instance registration.
+        setup: Configuration, components, resources and identity of the engine.
+
+    Raises:
+        TypeError: ``setup`` is not an :class:`EngineSetup`.
     """
 
-    def __init__(
-        self,
-        config: EngineConfig | None = None,
-        components: Components | None = None,
-        resources: EngineResources | None = None,
-        *,
-        engine_id: str | None = None,
-    ) -> None:
-        self._config = config or EngineConfig()
-        self._components = components or Components()
-        self._resources = resources or EngineResources()
-        self._engine_id = engine_id or random_id("engine")
+    def __init__(self, setup: EngineSetup) -> None:
+        if not isinstance(setup, EngineSetup):
+            raise TypeError(f"RetrievalEngine expects an EngineSetup, got {type(setup).__name__}")
+        self._setup = setup
+        self._config = setup.config
+        self._components = setup.components
+        self._resources = setup.resources
+        self._engine_id = setup.engine_id or random_id("engine")
         self._instance_id = random_id("inst")
         self._logger = get_logger("engine", engine_id=self._engine_id)
         self._state = EngineState.NEW
@@ -223,6 +218,11 @@ class RetrievalEngine:
     def instance_id(self) -> str:
         """Engine-instance id owning ephemeral backends."""
         return self._instance_id
+
+    @property
+    def setup(self) -> EngineSetup:
+        """Setup the engine was constructed with."""
+        return self._setup
 
     @property
     def config(self) -> EngineConfig:
@@ -1023,29 +1023,22 @@ def _default_reranker(config: RerankingConfig, data_dir: Path | None) -> Reranke
     )
 
 
-def create_retrieval_engine(
-    config: EngineConfig | None = None,
-    *,
-    components: Components | None = None,
-    resources: EngineResources | None = None,
-    engine_id: str | None = None,
-) -> RetrievalEngine:
-    """Create an engine (not yet initialised).
+def create_retrieval_engine(setup: EngineSetup) -> RetrievalEngine:
+    """Create an engine (not yet initialised); equivalent to ``RetrievalEngine(setup)``.
 
-    ``config`` is the single typed configuration object; ``components`` and
-    ``resources`` are explicit injections. Injected components stay owned by the
-    caller and are never closed by the engine.
+    Components and resources supplied in ``setup`` stay owned by the caller and are
+    never closed by the engine.
 
     Example:
         ```python
-        engine = create_retrieval_engine(EngineConfig(retrieval=RetrievalConfig(default_top_k=5)))
-        async with engine:
+        setup = EngineSetup(config=EngineConfig(retrieval=RetrievalConfig(default_top_k=5)))
+        async with create_retrieval_engine(setup) as engine:
             scope = Scope(tenant_id="acme")
             await engine.ingest(IngestionRequest(documents=documents, scope=scope))
             result = await engine.retrieve(RetrievalRequest(query="question", scope=scope))
         ```
     """
-    return RetrievalEngine(config, components, resources, engine_id=engine_id)
+    return RetrievalEngine(setup)
 
 
 __all__ = ["EngineState", "RetrievalEngine", "create_retrieval_engine"]

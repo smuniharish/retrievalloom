@@ -23,6 +23,7 @@ from retrievalloom import (
     DocumentInput,
     EngineConfig,
     EngineResources,
+    EngineSetup,
     IngestionRequest,
     LifecycleConfig,
     RetrievalRequest,
@@ -42,8 +43,10 @@ async def main() -> None:
     quiet_logs()
     runtime = XAIRuntime(application_id="support-bot", tenant_id="acme")
     engine = create_retrieval_engine(
-        EngineConfig(lifecycle=LifecycleConfig(background=False)),
-        resources=EngineResources(xai_runtime=runtime),
+        EngineSetup(
+            config=EngineConfig(lifecycle=LifecycleConfig(background=False)),
+            resources=EngineResources(xai_runtime=runtime),
+        )
     )
     try:
         async with engine:

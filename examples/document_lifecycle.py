@@ -41,6 +41,7 @@ from retrievalloom import (
     DocumentInput,
     EngineConfig,
     EngineResources,
+    EngineSetup,
     IndexWait,
     IngestionConfig,
     IngestionRequest,
@@ -100,17 +101,19 @@ def engine_for(
     data_dir: Path, components: Components | None = None, *, index_wait: IndexWait = IndexWait.ALL
 ) -> RetrievalEngine:
     return create_retrieval_engine(
-        EngineConfig(
-            retrieval=RetrievalConfig(
-                reranking=RerankingConfig(enabled=False),
-                request_timeout=300.0,
-                method_timeout=240.0,
+        EngineSetup(
+            config=EngineConfig(
+                retrieval=RetrievalConfig(
+                    reranking=RerankingConfig(enabled=False),
+                    request_timeout=300.0,
+                    method_timeout=240.0,
+                ),
+                ingestion=IngestionConfig(index_wait=index_wait),
+                lifecycle=LifecycleConfig(background=False),
             ),
-            ingestion=IngestionConfig(index_wait=index_wait),
-            lifecycle=LifecycleConfig(background=False),
-        ),
-        components=components,
-        resources=EngineResources(data_dir=data_dir),
+            components=components or Components(),
+            resources=EngineResources(data_dir=data_dir),
+        )
     )
 
 

@@ -25,7 +25,7 @@
         "Identifies that keyword, fuzzy and sparse indexes live in memory and are rebuilt from the metadata store after a restart",
         "Identifies that with the default background lifecycle the rebuild runs after the engine opens, so early requests get index_missing",
         "Proposes LifecycleConfig(wait_for_rebuild=True) with a rebuild_timeout, or awaiting engine.run_lifecycle_once(scope) after opening, or background=False",
-        "Passes lifecycle= to create_retrieval_engine, not to RetrievalEngine(...)",
+        "Puts lifecycle settings in EngineConfig(lifecycle=...) inside the EngineSetup passed to create_retrieval_engine, not as a keyword argument",
         "Does not suppress or ignore warnings to hide the partial status"
       ]
     },

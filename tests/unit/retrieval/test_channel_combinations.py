@@ -28,7 +28,7 @@ from tests.unit.retrieval import channel_scenarios as scenarios
 from tests.unit.retrieval.helpers import ACME, build_engine, opened, runtime
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator
     from pathlib import Path
 
     from retrievalloom import RetrievalEngine
@@ -46,7 +46,7 @@ def _opener(data_dir: Path) -> scenarios.Opener:
     @contextlib.asynccontextmanager
     async def open_engine(
         channels: frozenset[str], lifecycle: LifecycleConfig
-    ) -> AsyncIterator[RetrievalEngine]:
+    ) -> AsyncGenerator[RetrievalEngine, None]:
         async with opened(
             retrieval=scenarios.retrieval_config(channels),
             components=_components(),

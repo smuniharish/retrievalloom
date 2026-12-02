@@ -7,23 +7,33 @@ listed here is importable from `retrievalloom` unless a module is named.
 ## Build an engine
 
 ```python
-from retrievalloom import EngineConfig, create_retrieval_engine
-
-engine = create_retrieval_engine(
-    EngineConfig(),  # ingestion=, retrieval=, lifecycle=, offloader=, limits=, ...
-    components=None,  # injected components stay owned by the application
-    resources=None,
-    engine_id=None,
+from retrievalloom import (
+    Components,
+    EngineConfig,
+    EngineResources,
+    EngineSetup,
+    create_retrieval_engine,
 )
+
+setup = EngineSetup(
+    config=EngineConfig(),  # ingestion=, retrieval=, lifecycle=, offloader=, limits=, ...
+    components=Components(),  # injected components stay owned by the application
+    resources=EngineResources(),  # application-owned infrastructure, never closed
+    engine_id=None,  # None generates a random id
+)
+engine = create_retrieval_engine(setup)
 async with engine:
     ...
 ```
 
-`create_retrieval_engine(config=None, *, components=None, resources=None,
-engine_id=None)` and `RetrievalEngine(config=None, components=None,
-resources=None, *, engine_id=None)` build the same engine. All configuration
-goes into the single `EngineConfig` object; neither accepts `retrieval=`,
-`lifecycle=` or other configuration keywords.
+`create_retrieval_engine(setup)` and `RetrievalEngine(setup)` build the same
+engine from one frozen `EngineSetup(*, config=EngineConfig(),
+components=Components(), resources=EngineResources(), engine_id=None)`. Every
+field has a default, so `EngineSetup()` is an all-defaults engine. A field of
+the wrong type raises `TypeError` and an invalid `engine_id` raises
+`ValueError` when the setup is built; passing anything other than an
+`EngineSetup` to the engine raises `TypeError`. All behaviour configuration
+goes into `EngineConfig`; components and infrastructure never do.
 
 Every operation takes exactly one immutable request object (frozen Pydantic
 model, unknown fields rejected): `IngestionRequest`, `DeleteRequest`,
@@ -40,7 +50,7 @@ exit. Closing rejects new operations, waits up to
 `LifecycleConfig.shutdown_timeout` for in-flight operations, then cancels the
 rest and waits for them to unwind before any owned component is closed.
 Calls on an engine that is not open raise `LifecycleError`. Properties:
-`engine_id`, `instance_id`, `config`, `state` (`new`, `open`, `closing`,
+`engine_id`, `instance_id`, `setup`, `config`, `state` (`new`, `open`, `closing`,
 `closed`).
 
 ## Describe a document

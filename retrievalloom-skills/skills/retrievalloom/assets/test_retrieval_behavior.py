@@ -27,6 +27,7 @@ from retrievalloom import (
     DeleteRequest,
     DocumentInput,
     EngineConfig,
+    EngineSetup,
     Eq,
     IngestionRequest,
     LifecycleConfig,
@@ -62,9 +63,11 @@ DOCUMENTS = {
 def make_engine() -> RetrievalEngine:
     """Replace with your application's factory; keep indexing in the foreground."""
     return create_retrieval_engine(
-        EngineConfig(
-            retrieval=RetrievalConfig(reranking=RerankingConfig(enabled=False)),
-            lifecycle=LifecycleConfig(background=False),
+        EngineSetup(
+            config=EngineConfig(
+                retrieval=RetrievalConfig(reranking=RerankingConfig(enabled=False)),
+                lifecycle=LifecycleConfig(background=False),
+            )
         )
     )
 

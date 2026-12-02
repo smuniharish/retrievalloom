@@ -28,13 +28,23 @@ models/flashrank/
 ```python
 from pathlib import Path
 
-from retrievalloom import EngineConfig, RerankingConfig, RetrievalConfig, create_retrieval_engine
+from retrievalloom import (
+    EngineConfig,
+    EngineSetup,
+    RerankingConfig,
+    RetrievalConfig,
+    create_retrieval_engine,
+)
 from retrievalloom.evidence.rerank import FlashRankReranker
 
 model_dir = Path("models/flashrank")
 assert FlashRankReranker(model_dir).model_path.is_file()  # never downloads
 engine = create_retrieval_engine(
-    EngineConfig(retrieval=RetrievalConfig(reranking=RerankingConfig(model_dir=model_dir)))
+    EngineSetup(
+        config=EngineConfig(
+            retrieval=RetrievalConfig(reranking=RerankingConfig(model_dir=model_dir))
+        )
+    )
 )
 ```
 
@@ -62,16 +72,19 @@ licensed.
 
 ```python
 from retrievalloom import (
-    EngineConfig,
     Components,
+    EngineConfig,
+    EngineSetup,
     NLIConfig,
     RetrievalConfig,
     create_retrieval_engine,
 )
 
 engine = create_retrieval_engine(
-    EngineConfig(retrieval=RetrievalConfig(nli=NLIConfig(enabled=True))),
-    components=Components(reranker=my_reranker, nli=my_nli),
+    EngineSetup(
+        config=EngineConfig(retrieval=RetrievalConfig(nli=NLIConfig(enabled=True))),
+        components=Components(reranker=my_reranker, nli=my_nli),
+    )
 )
 ```
 

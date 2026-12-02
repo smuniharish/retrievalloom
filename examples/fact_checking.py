@@ -27,6 +27,7 @@ from retrievalloom import (
     Components,
     DocumentInput,
     EngineConfig,
+    EngineSetup,
     IngestionRequest,
     LifecycleConfig,
     NLIConfig,
@@ -62,14 +63,18 @@ async def main() -> None:
     models = settings["MODELS_DIR"]
     data = load("claims.json")
     engine = create_retrieval_engine(
-        EngineConfig(
-            retrieval=RetrievalConfig(nli=NLIConfig(enabled=True, nli_k=4), request_timeout=300.0),
-            lifecycle=LifecycleConfig(background=False),
-        ),
-        components=Components(
-            reranker=BgeCrossEncoderReranker(f"{models}/bge-reranker-v2-m3", normalize=True),
-            nli=UltraBertNLI(f"{models}/UltraBERT-150M-nli"),
-        ),
+        EngineSetup(
+            config=EngineConfig(
+                retrieval=RetrievalConfig(
+                    nli=NLIConfig(enabled=True, nli_k=4), request_timeout=300.0
+                ),
+                lifecycle=LifecycleConfig(background=False),
+            ),
+            components=Components(
+                reranker=BgeCrossEncoderReranker(f"{models}/bge-reranker-v2-m3", normalize=True),
+                nli=UltraBertNLI(f"{models}/UltraBERT-150M-nli"),
+            ),
+        )
     )
     async with engine:
         await engine.ingest(

@@ -66,9 +66,9 @@ Copy this checklist and keep it current:
 4. Pass the component to the engine and run one real round trip:
 
    ```python
-   from retrievalloom import Components, Scope, create_retrieval_engine
+   from retrievalloom import Components, EngineSetup, Scope, create_retrieval_engine
 
-   engine = create_retrieval_engine(components=Components(sparse_index=MySparseIndex()))
+   engine = create_retrieval_engine(EngineSetup(components=Components(sparse_index=MySparseIndex())))
    async with engine:
        ...  # ingest one document, then retrieve it with scope=Scope(tenant_id="t1")
    ```

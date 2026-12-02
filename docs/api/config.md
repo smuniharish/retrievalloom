@@ -6,6 +6,8 @@ models, and every field has a default; see
 
 ## Engine
 
+::: retrievalloom.config.EngineSetup
+
 ::: retrievalloom.config.EngineConfig
 
 ::: retrievalloom.config.Components
