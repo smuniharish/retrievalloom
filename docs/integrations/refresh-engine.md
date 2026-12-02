@@ -21,7 +21,7 @@ processed concurrently, and how failed work is retried:
 | `poll_interval` | Interval between background indexing rounds. |
 
 A round runs on the scheduler's tick, after a write (`ingest`, `delete`), or
-when you call `engine.run_lifecycle_once(scope)`. See
+when you call `engine.run_lifecycle_once(LifecycleRoundRequest(scope=scope))`. See
 [Generations and coverage](../guide/concepts/lifecycle.md).
 
 ## Collect metrics
@@ -42,7 +42,15 @@ import asyncio
 from collections.abc import Mapping
 
 from refresh_engine import MetricsSink
-from retrievalloom import DocumentInput, EngineResources, RetrievalEngine, Scope, TextRepresentation
+from retrievalloom import (
+    IngestionRequest,
+    RetrievalRequest,
+    DocumentInput,
+    EngineResources,
+    RetrievalEngine,
+    Scope,
+    TextRepresentation,
+)
 
 
 class PrintMetrics(MetricsSink):
@@ -61,10 +69,14 @@ async def main() -> None:
     scope = Scope(tenant_id="acme")
     async with RetrievalEngine(resources=EngineResources(metrics=PrintMetrics())) as engine:
         await engine.ingest(
-            [DocumentInput(id="a", representations=[TextRepresentation(text="hello world")])],
-            scope=scope,
+            IngestionRequest(
+                documents=[
+                    DocumentInput(id="a", representations=[TextRepresentation(text="hello world")])
+                ],
+                scope=scope,
+            )
         )
-        await engine.retrieve("hello", scope=scope)
+        await engine.retrieve(RetrievalRequest(query="hello", scope=scope))
 
 
 asyncio.run(main())

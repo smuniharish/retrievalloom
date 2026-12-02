@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from retrievalloom.contracts.component import ComponentInfo, make_info
 from retrievalloom.contracts.indexes import (
     GenerationStats,
+    GraphDirection,
     GraphNode,
     GraphStoreABC,
     GraphSubgraph,
@@ -55,6 +56,12 @@ if TYPE_CHECKING:
 ENTITY_METHOD = MethodRef(channel=Channel.GRAPH, method="graph.entity")
 _SEMANTICS = ScoreSemantics(higher_is_better=True, range=ScoreRange.UNBOUNDED)
 _MAX_DEPTH = 5
+# Pattern arrows per traversal direction: (before the hop pattern, after it).
+_ARROWS = {
+    GraphDirection.OUTGOING: ("-", "->"),
+    GraphDirection.INCOMING: ("<-", "-"),
+    GraphDirection.BOTH: ("-", "-"),
+}
 # LadybugDB's message when another process holds the database file's lock.
 _LOCK_FAILURE = "Could not set lock on file"
 _SCHEMA = (
@@ -89,12 +96,14 @@ class LadybugGraphStore(GraphStoreABC):
 
     Args:
         path: Database file; ``None`` keeps the graph in memory (not durable).
-        buffer_pool_size: LadybugDB buffer pool bytes (``0`` = library default).
+        buffer_pool_size: LadybugDB buffer pool bytes (``None`` = library default).
     """
 
-    def __init__(self, path: str | Path | None = None, *, buffer_pool_size: int = 0) -> None:
-        if buffer_pool_size < 0:
-            raise ConfigurationError("buffer_pool_size must be non-negative")
+    def __init__(
+        self, path: str | Path | None = None, *, buffer_pool_size: int | None = None
+    ) -> None:
+        if buffer_pool_size is not None and buffer_pool_size <= 0:
+            raise ConfigurationError("buffer_pool_size must be positive")
         self._path = Path(path) if path is not None else None
         self._buffer_pool_size = buffer_pool_size
         self._database: Any = None
@@ -301,11 +310,15 @@ class LadybugGraphStore(GraphStoreABC):
         )
         connection.execute("MATCH (n:RLNode {id: $id})-[l:RLLink]->() DELETE l", {"id": node_id})
         connection.execute("MATCH ()-[l:RLLink]->(n:RLNode {id: $id}) DELETE l", {"id": node_id})
-        connection.execute(
+        create = (
             "MATCH (s:RLNode {id: $source}), (r:RLNode {id: $id}), (t:RLNode {id: $target}) "
-            "CREATE (s)-[:RLLink {role: 'source'}]->(r), (r)-[:RLLink {role: 'target'}]->(t)",
-            {"id": node_id, **ends},
+            "CREATE (s)-[:RLLink {role: 'source'}]->(r), (r)-[:RLLink {role: 'target'}]->(t)"
         )
+        connection.execute(create, {"id": node_id, **ends})
+        if payload.get("directed") is False:
+            # An undirected relationship is traversable from either endpoint.
+            reverse = {"source": ends["target"], "target": ends["source"]}
+            connection.execute(create, {"id": node_id, **reverse})
 
     async def write(
         self, scope: Scope, generation_id: str, items: Sequence[IndexItem]
@@ -441,6 +454,7 @@ class LadybugGraphStore(GraphStoreABC):
         seeds: Sequence[str],
         depth: int,
         limit: int,
+        direction: GraphDirection,
     ) -> GraphSubgraph:
         """Entities and relationships within ``depth`` entity hops of ``seeds`` (shortest)."""
         if not 1 <= depth <= _MAX_DEPTH:
@@ -448,9 +462,10 @@ class LadybugGraphStore(GraphStoreABC):
         seed_ids = [_node_id(scope.key, generation_id, seed) for seed in seeds]
         if not seed_ids or limit < 1:
             return GraphSubgraph()
+        left, right = _ARROWS[GraphDirection(direction)]
         # The bound must be a literal; it is a validated int, never user text.
         query = (
-            f"MATCH p = (s:RLNode)-[:RLLink* SHORTEST 1..{2 * depth}]-(n:RLNode) "
+            f"MATCH p = (s:RLNode){left}[:RLLink* SHORTEST 1..{2 * depth}]{right}(n:RLNode) "
             "WHERE s.id IN $seeds AND n.scope_key = $scope_key "
             "AND n.generation_id = $generation_id AND NOT n.id IN $seeds "
             "RETURN n.object_id, n.kind, length(p), properties(nodes(p), 'object_id')"

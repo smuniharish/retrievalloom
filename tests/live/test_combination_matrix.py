@@ -26,15 +26,21 @@ from retrievalloom import (
     ChunkInput,
     ChunksRepresentation,
     Components,
+    DeleteRequest,
     DocumentInput,
     GraphEntityInput,
     GraphRelationshipInput,
     GraphRepresentation,
+    IngestionRequest,
     LifecycleConfig,
+    PurgeRequest,
     RetrievalConfig,
+    RetrievalRequest,
     Scope,
+    StatusRequest,
     StructureNodeInput,
     StructureRepresentation,
+    TaskWaitRequest,
 )
 from retrievalloom.config import ChannelsConfig, GraphChannelConfig, StructureChannelConfig
 from retrievalloom.domain.records import Channel, GenerationState, TaskState
@@ -290,7 +296,7 @@ def _methods_for(result: RetrievalResult, document_id: str) -> set[tuple[Channel
 
 
 async def _retrieve(engine: RetrievalEngine, query: str, scope: Scope) -> RetrievalResult:
-    result = await engine.retrieve(query, scope=scope, top_k=10)
+    result = await engine.retrieve(RetrievalRequest(query=query, scope=scope, top_k=10))
     assert result.status is ResultStatus.COMPLETE, (query, result.warnings)
     assert result.warnings == (), (query, result.warnings)
     for item in result.evidence:
@@ -325,7 +331,7 @@ async def _assert_isolated(engine: RetrievalEngine, a: Scope, b: Scope) -> None:
 
 
 async def _active(engine: RetrievalEngine, scope: Scope, method: str) -> str:
-    status = await engine.status(scope=scope)
+    status = await engine.status(StatusRequest(scope=scope))
     (generation,) = [
         g.generation_id
         for g in status.generations
@@ -339,7 +345,7 @@ async def _assert_ready(
 ) -> None:
     health = await engine.health()
     assert health.status is HealthStatus.HEALTHY, health
-    status = await engine.status(scope=scope)
+    status = await engine.status(StatusRequest(scope=scope))
     assert (status.documents_active, status.documents_deleted) == (docs, deleted)
     expected = {"index.keyword", "index.fuzzy", "index.sparse", "index.dense"}
     if combo.graph is not Graph.NONE:
@@ -395,14 +401,16 @@ async def _purge_and_verify(
     if structure is not None:
         assert await structure_ids() & objects
 
-    report = await engine.purge([RUST.id], scope=scope)
+    report = await engine.purge(PurgeRequest(document_ids=[RUST.id], scope=scope))
     assert report.purged == (RUST.id,)
     for task_id in report.task_ids:
         async with store.transaction(scope, write=False) as tx:
             task = await tx.get_task(task_id)
         assert task is not None
         ref = LifecycleTaskRef(task_id=task_id, scope=scope, kind=task.kind)
-        assert (await engine.wait_for(ref, timeout=120)).state is TaskState.SUCCEEDED
+        assert (
+            await engine.wait_for(TaskWaitRequest(task=ref, timeout=120))
+        ).state is TaskState.SUCCEEDED
 
     async with store.transaction(scope, write=False) as tx:
         assert await tx.get_document(scope, RUST.id) is None
@@ -418,7 +426,9 @@ async def _purge_and_verify(
     result = await _retrieve(engine, query, scope)
     assert all(RUST.id not in sources for sources in _sources(result))
     assert "Rust" not in _text(result)
-    assert (await engine.purge([RUST.id], scope=scope)).not_found == (RUST.id,)
+    assert (await engine.purge(PurgeRequest(document_ids=[RUST.id], scope=scope))).not_found == (
+        RUST.id,
+    )
 
 
 # scenario -------------------------------------------------------------------------------
@@ -434,7 +444,9 @@ async def _scenario(combo: Combo, tmp_path: Path, models: Models | None = None) 
         ) as engine:
             # 1. ingest
             for scope, docs in ((tenant_a, TENANT_A), (tenant_b, TENANT_B)):
-                report = await engine.ingest([doc.to_input() for doc in docs], scope=scope)
+                report = await engine.ingest(
+                    IngestionRequest(documents=[doc.to_input() for doc in docs], scope=scope)
+                )
                 assert not report.warnings, report.warnings
                 assert [item.outcome.value for item in report.documents] == ["created"] * len(docs)
             # 2. retrieval per channel
@@ -443,13 +455,15 @@ async def _scenario(combo: Combo, tmp_path: Path, models: Models | None = None) 
             # 3. tenant isolation
             await _assert_isolated(engine, tenant_a, tenant_b)
             # 4. update -> new version, new text only
-            report = await engine.ingest([ORBIT_V2.to_input()], scope=tenant_a)
+            report = await engine.ingest(
+                IngestionRequest(documents=[ORBIT_V2.to_input()], scope=tenant_a)
+            )
             assert not report.warnings
             (updated,) = report.documents
             assert (updated.outcome.value, updated.version) == ("updated", 2)
             await _assert_updated(engine, tenant_a)
             # 5. delete hides, purge erases
-            deleted = await engine.delete([BREWING.id], scope=tenant_a)
+            deleted = await engine.delete(DeleteRequest(document_ids=[BREWING.id], scope=tenant_a))
             assert deleted.deleted == (BREWING.id,)
             await _assert_gone(engine, tenant_a, BREWING.id, "espresso grind size extraction")
             await _purge_and_verify(engine, parts, combo, tenant_a)

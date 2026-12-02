@@ -7,33 +7,38 @@ listed here is importable from `retrievalloom` unless a module is named.
 ## Build an engine
 
 ```python
-from retrievalloom import create_retrieval_engine
+from retrievalloom import EngineConfig, create_retrieval_engine
 
 engine = create_retrieval_engine(
-    ingestion=None,  # IngestionConfig
-    retrieval=None,  # RetrievalConfig
-    lifecycle=None,  # LifecycleConfig
-    offloader=None,  # OffloaderConfig
-    components=None,  # Components: your own components; None fields use defaults
-    resources=None,  # EngineResources: data_dir, resource_manager, executor, xai_runtime, metrics
-    log_content=False,  # log query and document text
-    engine_id=None,  # stable id when several engines share a store
+    EngineConfig(),  # ingestion=, retrieval=, lifecycle=, offloader=, limits=, ...
+    components=None,  # injected components stay owned by the application
+    resources=None,
+    engine_id=None,
 )
 async with engine:
     ...
 ```
 
-`RetrievalEngine(config=None, components=None, resources=None, *, engine_id=None)`
-builds the same engine from one `EngineConfig(ingestion=, retrieval=,
-lifecycle=, offloader=, log_content=)`. It takes no `lifecycle=` or
-`retrieval=` keyword.
+`create_retrieval_engine(config=None, *, components=None, resources=None,
+engine_id=None)` and `RetrievalEngine(config=None, components=None,
+resources=None, *, engine_id=None)` build the same engine. All configuration
+goes into the single `EngineConfig` object; neither accepts `retrieval=`,
+`lifecycle=` or other configuration keywords.
+
+Every operation takes exactly one immutable request object (frozen Pydantic
+model, unknown fields rejected): `IngestionRequest`, `DeleteRequest`,
+`PurgeRequest`, `RetrievalRequest`, `BackfillRequest`, `RebuildRequest`,
+`TaskWaitRequest`, `LifecycleRoundRequest`, `StatusRequest`. Building an
+invalid request raises `pydantic.ValidationError` before the engine is called.
 
 `EngineResources(*, resource_manager=None, xai_runtime=None, executor=None,
 data_dir=None, metrics=None)` holds infrastructure the application owns. The
 engine never closes it.
 
 `async with engine` opens the engine (`state` becomes `open`) and closes it on
-exit, waiting up to `LifecycleConfig.shutdown_timeout` for in-flight work.
+exit. Closing rejects new operations, waits up to
+`LifecycleConfig.shutdown_timeout` for in-flight operations, then cancels the
+rest and waits for them to unwind before any owned component is closed.
 Calls on an engine that is not open raise `LifecycleError`. Properties:
 `engine_id`, `instance_id`, `config`, `state` (`new`, `open`, `closing`,
 `closed`).
@@ -78,9 +83,9 @@ target_key, relation_type)])` feeds the graph channel.
 
 | Call | Returns |
 | --- | --- |
-| `await engine.ingest(documents, *, scope, principal=None)` | `IngestReport` |
-| `await engine.delete(document_ids, *, scope, principal=None)` | `DeleteReport` |
-| `await engine.purge(document_ids, *, scope, principal=None)` | `PurgeReport` |
+| `await engine.ingest(IngestionRequest(documents=, scope=, principal=None))` | `IngestReport` |
+| `await engine.delete(DeleteRequest(document_ids=, scope=, principal=None))` | `DeleteReport` |
+| `await engine.purge(PurgeRequest(document_ids=, scope=, principal=None))` | `PurgeReport` |
 
 - `IngestReport`: `documents` (one `DocumentIngestResult` per input with
   `document_id`, `outcome`, `version`, `coverage`, `error`), `warnings`,
@@ -96,14 +101,16 @@ target_key, relation_type)])` feeds the graph channel.
 
 ```python
 result = await engine.retrieve(
-    "how do I reset the vpn",
-    scope=scope,
-    filters=None,  # FilterExpression
-    top_k=None,  # default RetrievalConfig.default_top_k (10)
-    claims=(),  # up to 32 statements for NLI to check
-    principal=None,
-    config=None,  # RetrievalExecutionConfig, per-request overrides
-    request_id=None,
+    RetrievalRequest(
+        query="how do I reset the vpn",
+        scope=scope,
+        filters=None,
+        top_k=None,  # None: execution.top_k, then RetrievalConfig.default_top_k
+        claims=(),
+        principal=None,
+        execution=RetrievalExecutionConfig(),
+        request_id=None,  # generated when omitted
+    )
 )
 ```
 
@@ -148,11 +155,11 @@ dotted paths into metadata; `_id` and `_dataset` are reserved. See
 
 | Call | Returns |
 | --- | --- |
-| `await engine.backfill(*, scope, channels=None, methods=None, principal=None)` | `LifecycleTaskRef` |
-| `await engine.rebuild(*, scope, channel, method=None, principal=None)` | `LifecycleTaskRef` |
-| `await engine.wait_for(task, *, timeout=None)` | `LifecycleTaskResult(task_id, kind, state, attempts, error, details)` |
-| `await engine.run_lifecycle_once(scope=None)` | One indexing and maintenance round |
-| `await engine.status(*, scope, principal=None)` | `ScopeStatus(documents_active, documents_deleted, coverage, generations, tasks)` |
+| `await engine.backfill(BackfillRequest(scope=, channels=None, methods=None, principal=None))` | `LifecycleTaskRef` |
+| `await engine.rebuild(RebuildRequest(scope=, channel=, method=None, principal=None))` | `LifecycleTaskRef` |
+| `await engine.wait_for(TaskWaitRequest(task=, timeout=None))` | `LifecycleTaskResult(task_id, kind, state, attempts, error, details)` |
+| `await engine.run_lifecycle_once(LifecycleRoundRequest(scope=None))` | One indexing and maintenance round |
+| `await engine.status(StatusRequest(scope=, principal=None))` | `ScopeStatus(documents_active, documents_deleted, coverage, generations, tasks)` |
 | `await engine.health()` | `HealthReport(component, status, message, details, components)` |
 
 Task states: `succeeded`, `failed`, `cancelled` when terminal. Health status:

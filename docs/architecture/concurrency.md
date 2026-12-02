@@ -27,6 +27,29 @@ admitted before its deadline, RetrievalLoom surfaces a timeout or resource
 admission error rather than accepting unbounded work. See
 [Configuration](../getting-started/configuration.md#automatic-concurrency).
 
+## Snapshot consistency
+
+Each retrieval captures one snapshot sequence when it starts and reads every
+channel at that snapshot:
+
+- It sees exactly the document versions that were visible at that sequence.
+  A version published, replaced, deleted or rebuilt afterwards does not appear
+  in it, and a half-published generation is never visible.
+- Index entries of a superseded version stay in the index until every
+  in-process retrieval that can still see that version has finished; the
+  removal then runs. New retrievals start at the newest sequence.
+- `purge` is the exception: erasure removes the data immediately, even from
+  retrievals that are still running.
+
+Limitations:
+
+- Reader tracking is per process. Another engine sharing the same metadata
+  store does not wait for this process's readers.
+- Metadata filters are evaluated against the current document metadata.
+- Graph aggregates are recomputed in place, so a graph result reflects the
+  current aggregate of the entities it visits.
+- The wait for old readers counts towards the indexing unit's timeout.
+
 ## Cancellation
 
 Cancelling an operation releases its request and snapshot state. A synchronous

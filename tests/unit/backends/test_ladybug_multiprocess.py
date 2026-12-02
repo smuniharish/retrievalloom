@@ -12,15 +12,18 @@ import pytest
 from retrievalloom import (
     ChannelsConfig,
     DocumentInput,
+    EngineConfig,
     EngineResources,
     GraphChannelConfig,
     GraphEntityInput,
     GraphRelationshipInput,
     GraphRepresentation,
+    IngestionRequest,
     LifecycleConfig,
     RetrievalConfig,
     RetrievalEngine,
     RetrievalExecutionConfig,
+    RetrievalRequest,
     Scope,
     TextRepresentation,
     create_retrieval_engine,
@@ -55,8 +58,12 @@ DOCUMENT = DocumentInput(
 
 def engine(data_dir: Path) -> RetrievalEngine:
     return create_retrieval_engine(
-        retrieval=RetrievalConfig(channels=ChannelsConfig(graph=GraphChannelConfig(enabled=True))),
-        lifecycle=LifecycleConfig(background=False),
+        EngineConfig(
+            retrieval=RetrievalConfig(
+                channels=ChannelsConfig(graph=GraphChannelConfig(enabled=True))
+            ),
+            lifecycle=LifecycleConfig(background=False),
+        ),
         resources=EngineResources(data_dir=data_dir),
     )
 
@@ -64,7 +71,7 @@ def engine(data_dir: Path) -> RetrievalEngine:
 def own_the_graph(data_dir: Path, ready: Any, release: Any) -> None:
     async def main() -> None:
         async with engine(data_dir) as owner:
-            await owner.ingest([DOCUMENT], scope=SCOPE)
+            await owner.ingest(IngestionRequest(documents=[DOCUMENT], scope=SCOPE))
             ready.set()
             await asyncio.to_thread(release.wait, 60)
 
@@ -91,6 +98,8 @@ async def test_second_process_fails_fast_until_the_owner_closes(tmp_path: Path) 
     assert owner.exitcode == 0
     async with engine(tmp_path) as successor:
         result = await successor.retrieve(
-            "Ada Lovelace", scope=SCOPE, config=RetrievalExecutionConfig(index=False)
+            RetrievalRequest(
+                query="Ada Lovelace", scope=SCOPE, execution=RetrievalExecutionConfig(index=False)
+            )
         )
     assert result.evidence

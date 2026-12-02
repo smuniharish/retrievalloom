@@ -883,15 +883,24 @@ def _stored_document(
 ) -> DocumentInput:
     """Rebuild the document input of a stored version from its representation snapshots.
 
-    Snapshots are ordered by ``representation_id``, so with several representations of
-    one kind the first by id feeds its channel.
+    Snapshots are ordered by ``representation_id``.
     """
     return DocumentInput.model_validate(
         {
             "_id": record.document_id,
             "metadata": record.metadata,
             "representations": [
-                _REPRESENTATION.validate_python(snapshot.payload) for snapshot in snapshots
+                _REPRESENTATION.validate_python(
+                    {
+                        **snapshot.payload,
+                        **(
+                            {"transformation": snapshot.transformation}
+                            if snapshot.transformation is not None
+                            else {}
+                        ),
+                    }
+                )
+                for snapshot in snapshots
             ],
         }
     )

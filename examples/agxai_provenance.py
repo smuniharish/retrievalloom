@@ -19,9 +19,13 @@ from _shared import quiet_logs
 from agxai import ProvenanceStore, XAIRuntime
 
 from retrievalloom import (
+    DeleteRequest,
     DocumentInput,
+    EngineConfig,
     EngineResources,
+    IngestionRequest,
     LifecycleConfig,
+    RetrievalRequest,
     Scope,
     TextRepresentation,
     create_retrieval_engine,
@@ -38,23 +42,27 @@ async def main() -> None:
     quiet_logs()
     runtime = XAIRuntime(application_id="support-bot", tenant_id="acme")
     engine = create_retrieval_engine(
+        EngineConfig(lifecycle=LifecycleConfig(background=False)),
         resources=EngineResources(xai_runtime=runtime),
-        lifecycle=LifecycleConfig(background=False),
     )
     try:
         async with engine:
             run = await runtime.start_run()
             with runtime.activate_run(run):
                 await engine.ingest(
-                    [
-                        doc("reset", "To reset a password, open Settings and choose Reset."),
-                        doc("lockout", "Accounts lock after five failed password attempts."),
-                        doc("billing", "Invoices are sent on the first day of each month."),
-                    ],
-                    scope=SCOPE,
+                    IngestionRequest(
+                        documents=[
+                            doc("reset", "To reset a password, open Settings and choose Reset."),
+                            doc("lockout", "Accounts lock after five failed password attempts."),
+                            doc("billing", "Invoices are sent on the first day of each month."),
+                        ],
+                        scope=SCOPE,
+                    )
                 )
-                result = await engine.retrieve("reset password", scope=SCOPE, top_k=2)
-                await engine.delete(["billing"], scope=SCOPE)
+                result = await engine.retrieve(
+                    RetrievalRequest(query="reset password", scope=SCOPE, top_k=2)
+                )
+                await engine.delete(DeleteRequest(document_ids=["billing"], scope=SCOPE))
             await runtime.finish_run(run)
 
             for record in run.evidence:

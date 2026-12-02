@@ -7,13 +7,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+This release corrects the public API and several correctness defects. It is
+intentionally not backward compatible; see "Migration from 0.2" below.
+
 ### Added
 
 - Live PyPI download badges in the README and documentation home page.
+- Typed, immutable request models, one per public operation:
+  `IngestionRequest`, `RetrievalRequest`, `DeleteRequest`, `PurgeRequest`,
+  `BackfillRequest`, `RebuildRequest`, `StatusRequest`, `TaskWaitRequest` and
+  `LifecycleRoundRequest`. Invalid requests fail at construction; scalar
+  fields are strict (for example `top_k="5"` or `top_k=True` is rejected rather
+  than coerced).
+- `GraphDirection` (`outgoing`, `incoming`, `both`) on
+  `GraphChannelConfig.direction`. Relationships declared `directed=False` are
+  walkable from either endpoint.
+- Graph entities and relationships keep every property observation with its
+  source document and version, and report conflicting values
+  instead of choosing one.
+- Structure expansion: `StructureChannelConfig.expand` adds the parent, child,
+  sibling or path nodes of the best structural matches as lower-ranked context,
+  subject to the same scope and filters. It is off by default.
+- Snapshot-consistent reads: a retrieval keeps seeing the document versions
+  visible when it started, and superseded index entries are kept until every
+  in-process reader of that snapshot has finished.
+- `verify_setup.py` reports degraded capabilities as `WARN`, validates an
+  `EngineConfig` file with `--config`, and supports `--require-reranker` and
+  `--strict`.
 
 ### Changed
 
+- `create_retrieval_engine(config: EngineConfig | None = None, *, components,
+  resources, engine_id)` takes one configuration object.
+- `RetrievalEngine.close()` stops admitting operations, drains active ones
+  within `shutdown_timeout`, cancels and awaits the rest, and only then closes
+  the components the engine owns. Injected components are never closed.
+- The offloader releases each concurrency slot and RESOURCERA reservation
+  exactly once, after the worker finishes, even when the caller timed out or
+  was cancelled.
+- Upgraded to agxai 2, refresh-engine 2, resourcera 0.5 and ladybug 0.23, and
+  every other direct dependency to its latest stable release. Ladybug's buffer
+  pool defaults to the backend's own size (`buffer_pool_size=None`).
+- `verify_setup.py` reads every version constraint from the installed package
+  metadata instead of a hardcoded copy.
 - Removed the unsupported Python 3.15 CI canary.
+- Deduplication now merges only repeated references to the same scoped object;
+  independent documents remain separate even when their content matches.
+- Documents reject duplicate representation kinds and invalid or ambiguous chunk
+  and structure hierarchies. Transformation provenance participates in version
+  hashes, so previously ingested documents with it receive a new version on reingestion.
+
+### Removed
+
+- Keyword-argument forms of every public engine method, and the separate
+  factory parameters replaced by `EngineConfig`.
+- The hash-based and near-duplicate deduplicators that merged independent sources.
+- The legacy tenant offloading-limit alias.
+
+### Migration from 0.2
+
+- Wrap arguments in the matching request: `engine.retrieve(query, scope=s)`
+  becomes `engine.retrieve(RetrievalRequest(query=query, scope=s))`, and
+  `engine.ingest(docs, scope=s)` becomes
+  `engine.ingest(IngestionRequest(documents=docs, scope=s))`.
+- Pass settings as `create_retrieval_engine(EngineConfig(retrieval=...,
+  storage=...))`.
+- Graph traversal now follows relationship direction (`outgoing` by default).
+  Set `GraphChannelConfig(direction=GraphDirection.BOTH)` for the previous
+  undirected walk, or declare relationships with `directed=False`.
+- Request validation errors are `pydantic.ValidationError` raised when the
+  request is built.
 
 ## [0.2.0]
 
@@ -54,11 +117,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Documentation and examples clarify channel configuration, storage choices,
   lifecycle behavior, resource limits and evidence provenance.
 
-### Deprecated
-
-- `TenantPolicy.max_concurrent_cpu_jobs` is deprecated in favor of
-  `max_concurrent_offloaded_jobs`.
-
 ### Migration from 0.1
 
 - Upgrade existing installations to meet the new minimum dependency versions;
@@ -68,8 +126,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - To retain fixed concurrency, set integer values for
   `IngestionConfig.concurrency`, `LifecycleConfig.max_concurrency` and
   `OffloaderConfig.max_workers`.
-- Rename `TenantPolicy.max_concurrent_cpu_jobs` to
-  `TenantPolicy.max_concurrent_offloaded_jobs`.
+- Configure offloaded-job limits using `TenantPolicy.max_concurrent_offloaded_jobs`.
 
 ## [0.1.1]
 

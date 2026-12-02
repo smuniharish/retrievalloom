@@ -36,7 +36,7 @@ For the rules behind it, see
 - **Until a channel catches up, results are incomplete.** With `auto_rebuild_ephemeral=False` nothing is built at startup.
   Until a backfill builds the units, retrieval is `partial`, or `empty` when no channel
   can answer, and each missing method is listed in an `index_missing` warning.
-  `engine.backfill()` followed by `engine.wait_for()` closes the window. With the
+  `engine.backfill(BackfillRequest(...))` followed by `engine.wait_for(TaskWaitRequest(...))` closes the window. With the
   default startup rebuild (`auto_rebuild_ephemeral=True`) the units are built during
   `initialize`, either in the foreground or, with `background=True` and
   `wait_for_rebuild=True`, before the engine opens.

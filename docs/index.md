@@ -112,6 +112,8 @@ no model, server or network access:
 import asyncio
 
 from retrievalloom import (
+    IngestionRequest,
+    RetrievalRequest,
     DocumentInput,
     RetrievalEngine,
     Scope,
@@ -137,8 +139,10 @@ async def main() -> None:
         for key, text in TEXTS.items()
     ]
     async with RetrievalEngine() as engine:
-        await engine.ingest(documents, scope=scope)
-        result = await engine.retrieve("event loop coroutines", scope=scope, top_k=3)
+        await engine.ingest(IngestionRequest(documents=documents, scope=scope))
+        result = await engine.retrieve(
+            RetrievalRequest(query="event loop coroutines", scope=scope, top_k=3)
+        )
         for item in result.evidence:
             source = item.sources[0]
             methods = sorted({hit.method.key for hit in item.provenance.hits})

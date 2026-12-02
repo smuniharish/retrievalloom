@@ -145,9 +145,9 @@ def test_multi_tenant_saas() -> None:
 @requires_structure
 def test_policy_manual() -> None:
     lines = run_example("policy_manual")
-    receipt = after(lines, "Q: When do I have to submit my receipt?", 1)[0]
-    assert receipt.startswith("  #1 ['index', 'structure'] expense-faq: (whole text)")
-    assert "travel-policy: Travel and Expense Policy > Expenses > Submitting receipts" in receipt
+    receipt = after(lines, "Q: When do I have to submit my receipt?", 6)
+    assert any("expense-faq: (whole text)" in line for line in receipt)
+    assert all("expense-faq:" not in line or "travel-policy:" not in line for line in receipt)
     hotel = after(lines, "Q: hotel price limit per night in Europe", 2)
     assert hotel[0] == (
         "  #1 ['structure'] travel-policy: Travel and Expense Policy > Booking travel > Hotels"

@@ -7,8 +7,8 @@ import pytest
 from retrievalloom.contracts.infra import Action
 from retrievalloom.domain.reports import DeleteReport, HealthStatus
 from retrievalloom.domain.retrieval import (
+    ResolvedRetrievalRequest,
     ResultStatus,
-    RetrievalRequest,
     RetrievalResult,
     RetrievalSnapshot,
 )
@@ -112,7 +112,7 @@ async def test_no_cache_always_misses() -> None:
 
 async def test_noop_recorder_and_null_metrics_accept_everything() -> None:
     recorder = NoOpProvenanceRecorder()
-    request = RetrievalRequest(request_id="r1", scope=SCOPE, query="q", top_k=3)
+    request = ResolvedRetrievalRequest(request_id="r1", scope=SCOPE, query="q", top_k=3)
     result = RetrievalResult(
         request_id="r1",
         scope=SCOPE,

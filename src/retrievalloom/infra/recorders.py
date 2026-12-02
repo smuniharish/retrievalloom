@@ -9,7 +9,7 @@ from retrievalloom.contracts.infra import ProvenanceRecorderABC
 
 if TYPE_CHECKING:
     from retrievalloom.domain.reports import DeleteReport, IngestReport
-    from retrievalloom.domain.retrieval import RetrievalRequest, RetrievalResult
+    from retrievalloom.domain.retrieval import ResolvedRetrievalRequest, RetrievalResult
 
 
 class NoOpProvenanceRecorder(ProvenanceRecorderABC):
@@ -22,7 +22,9 @@ class NoOpProvenanceRecorder(ProvenanceRecorderABC):
         """Component identity."""
         return self._INFO
 
-    async def record_retrieval(self, request: RetrievalRequest, result: RetrievalResult) -> None:
+    async def record_retrieval(
+        self, request: ResolvedRetrievalRequest, result: RetrievalResult
+    ) -> None:
         """Do nothing."""
         del request, result
 

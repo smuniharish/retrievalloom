@@ -47,7 +47,8 @@ Copy this checklist and keep it current:
 ```
 
 1. From the project's Python environment, run this skill's setup check:
-   `python scripts/verify_setup.py`. Fix every `FAIL` line first. It ingests
+   `python scripts/verify_setup.py`. Fix every `FAIL` line first; each `WARN`
+   line names a degraded capability (`--strict` fails on them). It ingests
    and retrieves with an in-memory engine. Add `--require graph`,
    `--require structure`, or `--require postgres` for each extra the project
    uses, and `--json` for one JSON object. Set `RETRIEVALLOOM_DSN` or
@@ -57,24 +58,33 @@ Copy this checklist and keep it current:
    `"retrievalloom[postgres]"`. Create one engine and open it once:
 
    ```python
-   from retrievalloom import DocumentInput, Scope, SourceDescriptor, TextRepresentation
+   from retrievalloom import (
+       IngestionRequest,
+       RetrievalRequest,
+       DocumentInput,
+       Scope,
+       SourceDescriptor,
+       TextRepresentation,
+   )
    from retrievalloom import create_retrieval_engine
 
    engine = create_retrieval_engine()  # in memory: keyword, fuzzy, sparse
    async with engine:
        scope = Scope(tenant_id="acme")
        await engine.ingest(
-           [
-               DocumentInput(
-                   id="vpn",
-                   source=SourceDescriptor(uri="kb://vpn"),
-                   metadata={"team": "network"},
-                   representations=[TextRepresentation(text="Reset the VPN with ...")],
-               )
-           ],
-           scope=scope,
+           IngestionRequest(
+               documents=[
+                   DocumentInput(
+                       id="vpn",
+                       source=SourceDescriptor(uri="kb://vpn"),
+                       metadata={"team": "network"},
+                       representations=[TextRepresentation(text="Reset the VPN with ...")],
+                   )
+               ],
+               scope=scope,
+           )
        )
-       result = await engine.retrieve("vpn reset", scope=scope, top_k=5)
+       result = await engine.retrieve(RetrievalRequest(query="vpn reset", scope=scope, top_k=5))
    ```
 
    Pass an embedding model as `Components(embedding=...)` to add the dense
@@ -134,7 +144,7 @@ Copy this checklist and keep it current:
 - With the default background lifecycle and a `data_dir`, the first requests
   after a restart are `partial` with `index_missing` until the in-memory
   indexes are rebuilt. Use `LifecycleConfig(wait_for_rebuild=True)` or call
-  `await engine.run_lifecycle_once(scope)` after opening.
+  `await engine.run_lifecycle_once(LifecycleRoundRequest(scope=scope))` after opening.
 - `ingest` waits for one indexing round by default (`index_wait="all"`). With
   `index_wait="none"`, documents become searchable later.
 - `delete` hides documents at once and keeps their history. `purge` erases

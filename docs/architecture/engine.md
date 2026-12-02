@@ -47,11 +47,22 @@ Close them after the engine has stopped using them.
 
 ## Shutdown
 
-`close()` stops accepting new work, waits for in-flight operations within the
-configured shutdown timeout, and then releases engine-owned components. Work
-that cannot be interrupted in a worker thread may finish after its awaiting
-coroutine is cancelled; the offloader retains its capacity reservation until
-the thread completes.
+`close()` runs in this order:
+
+1. New operations are rejected with `LifecycleError`.
+2. In-flight operations and background indexing rounds get
+   `LifecycleConfig.shutdown_timeout` seconds to finish.
+3. Whatever is still running is cancelled (callers see `CancelledError`), and
+   `close()` waits until each has unwound, so no component is closed
+   underneath a running operation.
+4. The lifecycle coordinator stops.
+5. Components and resources the engine created are closed, then its
+   offloader; injected ones are not closed.
+
+Repeated or concurrent `close()` calls wait for the same shutdown. Work that
+cannot be interrupted in a worker thread may finish after its awaiting
+coroutine is cancelled; the offloader keeps its slot and resource reservation
+until the thread completes and releases each exactly once.
 
 ## Identity
 

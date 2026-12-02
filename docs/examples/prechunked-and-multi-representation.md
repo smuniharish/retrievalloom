@@ -9,9 +9,9 @@ ingests one document, a pump manual, with two representations:
 - `outline`, a `StructureRepresentation` with the manual's table of contents and a short
   abstract per section, used by the structure channel.
 
-Each channel reads one representation per document: the index channel reads the first
-`chunks` representation (or, if there is none, the first `text` representation), and the
-structure channel reads the first `structure` representation. Every evidence source names
+Each channel reads one representation per document: the index channel reads the
+`chunks` representation (or, if there is none, the `text` representation), and the
+structure channel reads the `structure` representation. Every evidence source names
 the representation it came from (`[body]` or `[outline]` in the output).
 
 Matching chunks of the same section, or adjacent chunks, are merged into one evidence item

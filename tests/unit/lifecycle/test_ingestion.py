@@ -25,6 +25,7 @@ from retrievalloom.domain.inputs import (
     StructureNodeInput,
     StructureRepresentation,
     TextRepresentation,
+    TransformationRef,
 )
 from retrievalloom.domain.records import (
     CoverageRecord,
@@ -87,6 +88,29 @@ async def document(store: SQLiteMetadataStore, document_id: str, scope: Scope = 
 
 
 # ingest ---------------------------------------------------------------------------------
+async def test_stored_document_retains_transformation_provenance(
+    store: SQLiteMetadataStore,
+) -> None:
+    transformation = TransformationRef(name="parser", version="1")
+    item = DocumentInput(
+        id="d1", representations=(TextRepresentation(text="text", transformation=transformation),)
+    )
+    await service(store).ingest([item], SCOPE)
+    async with store.transaction(SCOPE, write=False) as transaction:
+        record = await transaction.get_document(SCOPE, "d1")
+        snapshots = await transaction.get_representations(document_uid(SCOPE, "d1"), 1)
+    assert record is not None
+    [snapshot] = snapshots
+    restored = ingestion._stored_document(record, snapshots)
+    assert restored.representations[0].transformation == transformation
+    legacy = snapshot.model_copy(
+        update={"payload": {k: v for k, v in snapshot.payload.items() if k != "transformation"}}
+    )
+    assert ingestion._stored_document(record, [legacy]).representations[0].transformation == (
+        transformation
+    )
+
+
 async def test_lifecycle_of_one_document(store: SQLiteMetadataStore) -> None:
     ingest = service(store)
     first = (await ingest.ingest([chunk_doc("d1", "alpha", "beta")], SCOPE)).documents[0]

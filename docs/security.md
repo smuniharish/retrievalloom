@@ -64,7 +64,7 @@ every index and from the metadata store.
 - **`delete` is a tombstone.** It hides a document from retrieval at once, and
   the index lifecycle then removes its index entries. The metadata store keeps
   its versions, representations, events and objects.
-- **`purge` erases.** `await engine.purge(ids, scope=..., principal=...)`
+- **`purge` erases.** `await engine.purge(PurgeRequest(document_ids=ids, scope=..., principal=...))`
   removes the documents' objects from every generation of this engine's
   indexes, then deletes every metadata row of the documents, in batches of up
   to 500 documents per write transaction. It never reports a document as

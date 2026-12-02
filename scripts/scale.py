@@ -41,7 +41,10 @@ from benchmark import SCOPE, corpus
 
 from retrievalloom import (
     Components,
+    EngineConfig,
+    IngestionRequest,
     LifecycleConfig,
+    RetrievalRequest,
     Severity,
     create_retrieval_engine,
 )
@@ -97,13 +100,15 @@ async def build(db: Path, documents: int, batch: int) -> dict[str, float]:
     """Ingest the synthetic corpus into ``db``."""
     inputs, _ = corpus(documents, 0)
     engine = create_retrieval_engine(
-        lifecycle=LifecycleConfig(background=False),
+        EngineConfig(lifecycle=LifecycleConfig(background=False)),
         components=Components(metadata_store=SQLiteMetadataStore(db)),
     )
     started = time.perf_counter()
     async with engine:
         for offset in range(0, len(inputs), batch):
-            await engine.ingest(inputs[offset : offset + batch], scope=SCOPE)
+            await engine.ingest(
+                IngestionRequest(documents=inputs[offset : offset + batch], scope=SCOPE)
+            )
     seconds = time.perf_counter() - started
     return {"ingest_seconds": seconds, "ingest_docs_per_second": documents / seconds}
 
@@ -114,7 +119,7 @@ async def restart(db: Path, documents: int) -> dict[str, float]:
     gc.collect()
     before, _ = memory_mb()
     engine = create_retrieval_engine(
-        lifecycle=LifecycleConfig(background=False),
+        EngineConfig(lifecycle=LifecycleConfig(background=False)),
         components=Components(metadata_store=SQLiteMetadataStore(db)),
     )
     started = time.perf_counter()
@@ -126,7 +131,7 @@ async def restart(db: Path, documents: int) -> dict[str, float]:
         degraded = 0
         for query in queries:
             began = time.perf_counter()
-            result = await engine.retrieve(query, scope=SCOPE)
+            result = await engine.retrieve(RetrievalRequest(query=query, scope=SCOPE))
             samples.append(time.perf_counter() - began)
             # index_missing and similar warnings mark results served from incomplete indexes.
             degraded += any(warning.severity is not Severity.INFO for warning in result.warnings)

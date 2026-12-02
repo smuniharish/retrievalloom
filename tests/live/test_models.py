@@ -9,8 +9,10 @@ import pytest
 from retrievalloom import (
     Components,
     DocumentInput,
+    IngestionRequest,
     RetrievalConfig,
     RetrievalExecutionConfig,
+    RetrievalRequest,
     Scope,
     SourceDescriptor,
     TextRepresentation,
@@ -92,27 +94,31 @@ async def test_end_to_end_evidence_and_provenance(model_engine: Any) -> None:
     """Real embeddings, reranking and NLI produce grounded, fully attributed evidence."""
     scope = Scope(tenant_id="acme")
     report = await model_engine.ingest(
-        [
-            DocumentInput(
-                _id=key,
-                source=SourceDescriptor(uri=f"kb://{key}"),
-                representations=(TextRepresentation(text=text),),
-            )
-            for key, text in CORPUS.items()
-        ],
-        scope=scope,
+        IngestionRequest(
+            documents=[
+                DocumentInput(
+                    _id=key,
+                    source=SourceDescriptor(uri=f"kb://{key}"),
+                    representations=(TextRepresentation(text=text),),
+                )
+                for key, text in CORPUS.items()
+            ],
+            scope=scope,
+        )
     )
     assert not report.warnings
     versions = {item.document_id: item.version for item in report.documents}
 
     result = await model_engine.retrieve(
-        "When was the tower in Paris built?",
-        scope=scope,
-        top_k=3,
-        claims=["The Eiffel Tower was completed in 1889.", "The Eiffel Tower is in Berlin."],
-        config=RetrievalExecutionConfig(
-            dense=True, reranking=True, nli=True, include_candidates=True
-        ),
+        RetrievalRequest(
+            query="When was the tower in Paris built?",
+            scope=scope,
+            top_k=3,
+            claims=["The Eiffel Tower was completed in 1889.", "The Eiffel Tower is in Berlin."],
+            execution=RetrievalExecutionConfig(
+                dense=True, reranking=True, nli=True, include_candidates=True
+            ),
+        )
     )
     assert result.status is ResultStatus.COMPLETE, result.warnings
     assert not result.warnings

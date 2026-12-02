@@ -367,14 +367,34 @@ def _first(contributions: Sequence[ObjectContribution], field_path: str) -> Any:
     return None
 
 
-def _properties(contributions: Sequence[ObjectContribution]) -> dict[str, Any]:
-    properties: dict[str, Any] = {}
+def _properties(
+    contributions: Sequence[ObjectContribution], documents: Mapping[str, DocumentRecord]
+) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]], list[str]]:
+    """Split property observations into agreed values, every observation and conflicts.
+
+    No value is chosen when sources disagree: a key whose observations differ is absent
+    from the agreed values and listed as a conflict; its observations keep their source.
+    """
+    observations: dict[str, list[dict[str, Any]]] = {}
     for contribution in contributions:
         if contribution.field_path.startswith("property."):
-            properties.setdefault(
-                contribution.field_path.removeprefix("property."), contribution.value
+            observations.setdefault(contribution.field_path.removeprefix("property."), []).append(
+                {
+                    "value": contribution.value,
+                    "document_id": documents[contribution.document_uid].document_id,
+                    "document_uid": contribution.document_uid,
+                    "document_version": contribution.version,
+                }
             )
-    return properties
+    agreed: dict[str, Any] = {}
+    conflicts: list[str] = []
+    for key in sorted(observations):
+        values = {digest_json(item["value"]) for item in observations[key]}
+        if len(values) == 1:
+            agreed[key] = observations[key][0]["value"]
+        else:
+            conflicts.append(key)
+    return agreed, {key: observations[key] for key in sorted(observations)}, conflicts
 
 
 def _unique_names(values: Iterable[str], exclude: str) -> list[str]:
@@ -398,6 +418,12 @@ def recompute_aggregates(
 
     Merge order is version descending, then ``document_uid`` ascending (the store's
     ordering). Aggregates without live support become ``orphaned``.
+
+    Properties are never resolved by merge order: ``payload["properties"]`` holds only
+    keys on which every supporting source agrees, ``payload["property_observations"]``
+    keeps each observed value with its ``document_id``, ``document_uid`` and
+    ``document_version``, and ``payload["property_conflicts"]`` lists the keys whose
+    sources disagree.
     """
     grouped: dict[str, list[ObjectContribution]] = {}
     for contribution in contributions:
@@ -419,7 +445,7 @@ def recompute_aggregates(
         identity = _first(support, "identity")
         kind = ObjectKind(identity["kind"])
         description = _first(support, "description")
-        properties = _properties(support)
+        properties, observations, conflicts = _properties(support, documents)
         if kind == ObjectKind.GRAPH_ENTITY:
             names = [str(c.value) for c in support if c.field_path == "name"]
             aliases = [str(c.value) for c in support if c.field_path == "alias"]
@@ -446,6 +472,8 @@ def recompute_aggregates(
             payload["description"] = description
             text = f"{text}: {description}"
         payload["properties"] = properties
+        payload["property_observations"] = observations
+        payload["property_conflicts"] = conflicts
         seen: set[tuple[str, int]] = set()
         sources: list[SourceReference] = []
         for contribution in support:

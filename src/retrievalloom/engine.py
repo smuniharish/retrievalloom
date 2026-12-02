@@ -8,20 +8,17 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Self
 
-import pydantic
 import structlog
 
 from retrievalloom._logging import get_logger
 from retrievalloom.config import (
     Components,
     EngineConfig,
-    EngineLimits,
     EngineResources,
+    GraphChannelConfig,
     IndexWait,
     IngestionConfig,
-    LifecycleConfig,
     RerankingConfig,
-    RetrievalConfig,
 )
 from retrievalloom.contracts.component import ComponentContext
 from retrievalloom.contracts.infra import Action
@@ -38,8 +35,7 @@ from retrievalloom.domain.reports import (
     ScopeStatus,
 )
 from retrievalloom.domain.retrieval import (
-    RetrievalExecutionConfig,
-    RetrievalRequest,
+    ResolvedRetrievalRequest,
     RetrievalWarning,
     WarningCode,
 )
@@ -53,7 +49,7 @@ from retrievalloom.errors import (
     ValidationError,
 )
 from retrievalloom.evidence.consolidation import HierarchicalConsolidator
-from retrievalloom.evidence.dedup import IdentityAndHashDeduplicator
+from retrievalloom.evidence.dedup import IdentityDeduplicator
 from retrievalloom.index.embedding import EmbeddingValidator
 from retrievalloom.index.fuzzy import RapidFuzzIndex
 from retrievalloom.index.keyword import AhoCorasickKeywordIndex
@@ -78,7 +74,7 @@ from retrievalloom.lifecycle.ingestion import (
 from retrievalloom.lifecycle.purge import DocumentEraser
 from retrievalloom.lifecycle.units import ItemPreparer, make_unit
 from retrievalloom.retrieval.pipeline import PipelineComponents, RetrievalPipeline
-from retrievalloom.runtime.offloader import Offloader, OffloaderConfig
+from retrievalloom.runtime.offloader import Offloader
 from retrievalloom.storage.base import MigrationPolicy
 from retrievalloom.storage.sqlite import SQLiteMetadataStore
 
@@ -99,9 +95,19 @@ if TYPE_CHECKING:
     )
     from retrievalloom.contracts.infra import AccessPolicyABC, ProvenanceRecorderABC
     from retrievalloom.contracts.models import GraphNormalizerABC, RerankerABC
-    from retrievalloom.domain.filters import FilterExpression
-    from retrievalloom.domain.inputs import DocumentInput, Scope
+    from retrievalloom.domain.inputs import Scope
     from retrievalloom.domain.reports import LifecycleTaskRef, LifecycleTaskResult
+    from retrievalloom.domain.requests import (
+        BackfillRequest,
+        DeleteRequest,
+        IngestionRequest,
+        LifecycleRoundRequest,
+        PurgeRequest,
+        RebuildRequest,
+        RetrievalRequest,
+        StatusRequest,
+        TaskWaitRequest,
+    )
     from retrievalloom.domain.retrieval import RetrievalResult
     from retrievalloom.lifecycle.units import IndexUnit
     from retrievalloom.storage.base import DocumentMetadataStoreABC
@@ -170,13 +176,6 @@ def _check_graph_depth(store: GraphStoreABC | None, retriever: GraphRetrieverABC
         )
 
 
-def _error_locations(exc: pydantic.ValidationError) -> list[dict[str, Any]]:
-    return [
-        {"loc": ".".join(str(part) for part in error["loc"]), "type": error["type"]}
-        for error in exc.errors(include_url=False, include_input=False, include_context=False)
-    ]
-
-
 class RetrievalEngine:
     """Async-only retrieval and evidence orchestration engine.
 
@@ -209,7 +208,7 @@ class RetrievalEngine:
         self._state = EngineState.NEW
         self._state_lock = asyncio.Lock()
         self._runtime: _Runtime | None = None
-        self._inflight = 0
+        self._operations: dict[asyncio.Task[Any], int] = {}
         self._drained = asyncio.Event()
         self._drained.set()
         self._background: set[asyncio.Task[Any]] = set()
@@ -283,8 +282,12 @@ class RetrievalEngine:
     async def close(self) -> None:
         """Drain in-flight operations, stop lifecycle and close engine-owned components.
 
-        Idempotent. Waits up to ``lifecycle.shutdown_timeout`` for in-flight operations
-        and background indexing rounds, then cancels what is left.
+        Idempotent. New operations are rejected with ``LifecycleError`` as soon as
+        shutdown begins. In-flight operations and background indexing rounds get
+        ``lifecycle.shutdown_timeout`` seconds to finish; whatever is left is cancelled
+        (the callers observe ``CancelledError``) and awaited until it has unwound, so no
+        component is closed while an operation can still use it. Application-supplied
+        components are never closed.
         """
         async with self._state_lock:
             if self._state in {EngineState.CLOSED, EngineState.NEW}:
@@ -302,10 +305,11 @@ class RetrievalEngine:
                         await asyncio.gather(*self._background, return_exceptions=True)
             except TimeoutError:
                 drained = False
-            for task in list(self._background):
+            for task in (*self._operations, *self._background):
                 task.cancel()
             if self._background:
                 await asyncio.gather(*self._background, return_exceptions=True)
+            await self._drained.wait()
             try:
                 await runtime.coordinator.stop()
             finally:
@@ -316,112 +320,97 @@ class RetrievalEngine:
         self._logger.info("engine_closed", drained=drained)
 
     # operations -------------------------------------------------------------------------
-    async def ingest(
-        self, documents: Sequence[DocumentInput], *, scope: Scope, principal: str | None = None
-    ) -> IngestReport:
-        """Ingest ``documents`` into ``scope`` and (by default) wait for indexing.
+    async def ingest(self, request: IngestionRequest) -> IngestReport:
+        """Ingest the request's documents and (by default) wait for indexing.
 
         Raises:
             AccessDeniedError: The access policy denied the operation.
             ValidationError: The batch exceeds the tenant limit or is invalid.
         """
+        scope = request.scope
         async with self._operation() as runtime:
             with structlog.contextvars.bound_contextvars(scope_key=scope.key):
-                await self._authorize(runtime, principal, scope, Action.INGEST)
+                await self._authorize(runtime, request.principal, scope, Action.INGEST)
                 limit = self._config.retrieval.tenant_policy(scope.tenant_id).max_ingest_batch
-                if len(documents) > limit:
+                if len(request.documents) > limit:
                     raise ValidationError(
                         "ingest batch exceeds the tenant limit",
-                        details={"count": len(documents), "max": limit},
+                        details={"count": len(request.documents), "max": limit},
                     )
-                report = await runtime.ingestion.ingest(documents, scope)
+                report = await runtime.ingestion.ingest(request.documents, scope)
                 warnings = await self._index_after_write(runtime, scope)
                 if warnings:
                     report = report.model_copy(update={"warnings": (*report.warnings, *warnings)})
                 return await self._record_write(runtime, report)
 
-    async def delete(
-        self, document_ids: Sequence[str], *, scope: Scope, principal: str | None = None
-    ) -> DeleteReport:
-        """Delete documents; they leave retrieval results immediately.
+    async def delete(self, request: DeleteRequest) -> DeleteReport:
+        """Delete documents; they leave retrieval results of later snapshots immediately.
 
         Raises:
             AccessDeniedError: The access policy denied the operation.
         """
+        scope = request.scope
         async with self._operation() as runtime:
             with structlog.contextvars.bound_contextvars(scope_key=scope.key):
-                await self._authorize(runtime, principal, scope, Action.DELETE)
-                report = await runtime.ingestion.delete(document_ids, scope)
+                await self._authorize(runtime, request.principal, scope, Action.DELETE)
+                report = await runtime.ingestion.delete(request.document_ids, scope)
                 await self._index_after_write(runtime, scope)
                 return await self._record_write(runtime, report)
 
-    async def purge(
-        self, document_ids: Sequence[str], *, scope: Scope, principal: str | None = None
-    ) -> PurgeReport:
+    async def purge(self, request: PurgeRequest) -> PurgeReport:
         """Physically erase documents (right to erasure), tombstoning them first if needed.
 
         The documents' objects are removed from every index generation of this engine
         and every metadata row of the documents (versions, representations, events,
         objects, lineage, visibility, coverage) is deleted. Purging is idempotent:
-        unknown or already purged ids are reported as `not_found`.
+        unknown or already purged ids are reported as `not_found`. Erasure takes
+        precedence over snapshot retention: open readers stop seeing purged objects.
 
         Raises:
             AccessDeniedError: The access policy denied the operation.
             BackendError: A backend failed to remove objects; nothing was purged for
                 that document and the call can be retried.
         """
+        scope = request.scope
         async with self._operation() as runtime:
             with structlog.contextvars.bound_contextvars(scope_key=scope.key):
-                await self._authorize(runtime, principal, scope, Action.DELETE)
-                report = await runtime.eraser.purge(document_ids, scope)
+                await self._authorize(runtime, request.principal, scope, Action.DELETE)
+                report = await runtime.eraser.purge(request.document_ids, scope)
                 await self._index_after_write(runtime, scope)
                 return report
 
-    async def retrieve(
-        self,
-        query: str,
-        *,
-        scope: Scope,
-        filters: FilterExpression | None = None,
-        top_k: int | None = None,
-        claims: Sequence[str] = (),
-        principal: str | None = None,
-        config: RetrievalExecutionConfig | None = None,
-        request_id: str | None = None,
-    ) -> RetrievalResult:
-        """Retrieve evidence for ``query`` in ``scope``.
+    async def retrieve(self, request: RetrievalRequest) -> RetrievalResult:
+        """Retrieve evidence for the request's query in its scope.
 
-        ``top_k`` defaults to ``config.top_k`` and then to ``default_top_k``.
+        ``top_k`` defaults to ``execution.top_k`` and then to ``default_top_k``.
 
         Raises:
             AccessDeniedError: The access policy denied the operation.
-            ValidationError: The request is invalid or exceeds a bound.
+            ValidationError: The request exceeds a configured bound.
             OperationTimeoutError: The tenant's concurrency slot or the request timed out.
         """
+        scope = request.scope
+        execution = request.execution
         async with self._operation() as runtime:
-            execution = config or RetrievalExecutionConfig()
-            try:
-                request = RetrievalRequest(
-                    request_id=request_id or random_id("req"),
-                    scope=scope,
-                    query=query,
-                    filters=filters,
-                    top_k=_first(
-                        top_k, execution.top_k, default=self._config.retrieval.default_top_k
-                    ),
-                    claims=tuple(claims),
-                    principal=principal,
-                    execution=execution,
-                )
-            except pydantic.ValidationError as exc:
-                raise ValidationError(
-                    "invalid retrieval request", details={"errors": _error_locations(exc)}
-                ) from None
+            resolved = ResolvedRetrievalRequest(
+                request_id=request.request_id or random_id("req"),
+                scope=scope,
+                query=request.query,
+                filters=request.filters,
+                top_k=_first(
+                    request.top_k,
+                    execution.top_k,
+                    default=self._config.retrieval.default_top_k,
+                ),
+                claims=request.claims,
+                principal=request.principal,
+                execution=execution,
+            )
             with structlog.contextvars.bound_contextvars(
-                request_id=request.request_id, scope_key=scope.key
+                request_id=resolved.request_id, scope_key=scope.key
             ):
-                await self._authorize(runtime, principal, scope, Action.RETRIEVE)
-                row_filter = await runtime.access.row_filter(principal, scope)
+                await self._authorize(runtime, request.principal, scope, Action.RETRIEVE)
+                row_filter = await runtime.access.row_filter(request.principal, scope)
                 semaphore = self._tenant_semaphore(runtime, scope.tenant_id)
                 timeout = execution.timeout or self._config.retrieval.request_timeout
                 try:
@@ -434,18 +423,11 @@ class RetrievalEngine:
                         details={"tenant": scope.tenant_id},
                     ) from exc
                 try:
-                    return await runtime.pipeline.retrieve(request, row_filter=row_filter)
+                    return await runtime.pipeline.retrieve(resolved, row_filter=row_filter)
                 finally:
                     semaphore.release()
 
-    async def backfill(
-        self,
-        *,
-        scope: Scope,
-        channels: Sequence[Channel | str] | None = None,
-        methods: Sequence[str] | None = None,
-        principal: str | None = None,
-    ) -> LifecycleTaskRef:
+    async def backfill(self, request: BackfillRequest) -> LifecycleTaskRef:
         """Queue a task indexing every document the selected units do not cover yet.
 
         ``channels``/``methods`` select units (all by default); failed coverage is reset.
@@ -454,35 +436,24 @@ class RetrievalEngine:
             ConfigurationError: No configured unit matches the selection.
         """
         async with self._operation() as runtime:
-            await self._authorize(runtime, principal, scope, Action.BACKFILL)
-            units = self._select(runtime, channels, methods)
-            return await runtime.coordinator.request(scope, TaskKind.BACKFILL, units)
+            await self._authorize(runtime, request.principal, request.scope, Action.BACKFILL)
+            units = self._select(runtime, request.channels, request.methods)
+            return await runtime.coordinator.request(request.scope, TaskKind.BACKFILL, units)
 
-    async def rebuild(
-        self,
-        *,
-        scope: Scope,
-        channel: Channel | str,
-        method: str | None = None,
-        principal: str | None = None,
-    ) -> LifecycleTaskRef:
+    async def rebuild(self, request: RebuildRequest) -> LifecycleTaskRef:
         """Queue a full rebuild (new generation, atomic switch) of a channel or one method.
 
         Raises:
             ConfigurationError: No configured unit matches the selection.
         """
+        methods = None if request.method is None else (request.method,)
         async with self._operation() as runtime:
-            await self._authorize(runtime, principal, scope, Action.REBUILD)
-            units = self._select(runtime, [channel], None if method is None else [method])
-            return await runtime.coordinator.request(scope, TaskKind.REBUILD, units)
+            await self._authorize(runtime, request.principal, request.scope, Action.REBUILD)
+            units = self._select(runtime, (request.channel,), methods)
+            return await runtime.coordinator.request(request.scope, TaskKind.REBUILD, units)
 
-    async def wait_for(
-        self,
-        task: LifecycleTaskRef,
-        *,
-        timeout: float | None = None,  # noqa: ASYNC109 - documented public API bound
-    ) -> LifecycleTaskResult:
-        """Wait until ``task`` is terminal.
+    async def wait_for(self, request: TaskWaitRequest) -> LifecycleTaskResult:
+        """Wait until the request's task is terminal.
 
         Without a background scheduler this runs lifecycle rounds itself.
 
@@ -491,9 +462,9 @@ class RetrievalEngine:
             LifecycleError: The task is unknown in its scope.
         """
         async with self._operation() as runtime:
-            return await runtime.coordinator.wait_for(task, timeout=timeout)
+            return await runtime.coordinator.wait_for(request.task, timeout=request.timeout)
 
-    async def run_lifecycle_once(self, scope: Scope | None = None) -> RefreshResult:
+    async def run_lifecycle_once(self, request: LifecycleRoundRequest) -> RefreshResult:
         """Run one maintenance and indexing round now (for externally scheduled deployments).
 
         Returns:
@@ -501,12 +472,13 @@ class RetrievalEngine:
         """
         async with self._operation() as runtime:
             await runtime.coordinator.maintain()
-            return await runtime.coordinator.run_once(scope)
+            return await runtime.coordinator.run_once(request.scope)
 
-    async def status(self, *, scope: Scope, principal: str | None = None) -> ScopeStatus:
-        """Documents, coverage, generations and lifecycle tasks of ``scope``."""
+    async def status(self, request: StatusRequest) -> ScopeStatus:
+        """Documents, coverage, generations and lifecycle tasks of the request's scope."""
+        scope = request.scope
         async with self._operation() as runtime:
-            await self._authorize(runtime, principal, scope, Action.STATUS)
+            await self._authorize(runtime, request.principal, scope, Action.STATUS)
             instances = ["", self._instance_id]
             async with runtime.store.transaction(scope, write=False) as transaction:
                 counts = await transaction.count_documents(scope.key)
@@ -561,13 +533,17 @@ class RetrievalEngine:
     async def _operation(self) -> Any:
         if self._state != EngineState.OPEN or self._runtime is None:
             raise LifecycleError("engine is not open", details={"state": self._state.value})
-        self._inflight += 1
+        task = asyncio.current_task()
+        assert task is not None
+        self._operations[task] = self._operations.get(task, 0) + 1
         self._drained.clear()
         try:
             yield self._runtime
         finally:
-            self._inflight -= 1
-            if self._inflight == 0:
+            depth = self._operations.pop(task) - 1
+            if depth:
+                self._operations[task] = depth
+            if not self._operations:
                 self._drained.set()
 
     def _make_offloader(self) -> Offloader:
@@ -651,7 +627,7 @@ class RetrievalEngine:
         if channels.graph.enabled:
             graph_store = wiring.use(supplied.graph_store, lambda: _default_graph_store(data_dir))
             graph_retriever = wiring.use(
-                supplied.graph_retriever, lambda: _default_graph_retriever(channels.graph.depth)
+                supplied.graph_retriever, lambda: _default_graph_retriever(channels.graph)
             )
             normalizer = wiring.use(supplied.graph_normalizer, _default_normalizer)
             extractor = wiring.use(supplied.graph_extractor, None)
@@ -662,7 +638,7 @@ class RetrievalEngine:
                 supplied.structure_engine, lambda: _default_structure_engine(data_dir)
             )
 
-        deduplicator = wiring.use(supplied.deduplicator, IdentityAndHashDeduplicator)
+        deduplicator = wiring.use(supplied.deduplicator, IdentityDeduplicator)
         consolidator = wiring.use(supplied.consolidator, HierarchicalConsolidator)
         method_fusion = wiring.use(supplied.method_fusion, None)
         channel_fusion = wiring.use(supplied.channel_fusion, None)
@@ -881,13 +857,10 @@ class RetrievalEngine:
     def _select(
         self,
         runtime: _Runtime,
-        channels: Sequence[Channel | str] | None,
+        channels: Sequence[Channel] | None,
         methods: Sequence[str] | None,
     ) -> list[IndexUnit]:
-        try:
-            wanted_channels = None if channels is None else {Channel(item) for item in channels}
-        except ValueError as exc:
-            raise ConfigurationError("unknown channel") from exc
+        wanted_channels = None if channels is None else set(channels)
         selected = [
             unit
             for unit in runtime.units.values()
@@ -898,7 +871,7 @@ class RetrievalEngine:
             raise ConfigurationError(
                 "no configured index unit matches the selection",
                 details={
-                    "channels": None if channels is None else [str(item) for item in channels],
+                    "channels": None if channels is None else [item.value for item in channels],
                     "methods": None if methods is None else list(methods),
                 },
             )
@@ -1018,10 +991,10 @@ def _default_graph_store(data_dir: Path | None) -> GraphStoreABC:
     return LadybugGraphStore(None if data_dir is None else data_dir / "graph" / "graph.lbug")
 
 
-def _default_graph_retriever(depth: int) -> GraphRetrieverABC:
+def _default_graph_retriever(config: GraphChannelConfig) -> GraphRetrieverABC:
     from retrievalloom.graph.retriever import NeighborhoodGraphRetriever
 
-    return NeighborhoodGraphRetriever(depth=depth)
+    return NeighborhoodGraphRetriever(depth=config.depth, direction=config.direction)
 
 
 def _default_normalizer() -> GraphNormalizerABC:
@@ -1051,39 +1024,27 @@ def _default_reranker(config: RerankingConfig, data_dir: Path | None) -> Reranke
 
 
 def create_retrieval_engine(
+    config: EngineConfig | None = None,
     *,
-    ingestion: IngestionConfig | None = None,
-    retrieval: RetrievalConfig | None = None,
-    lifecycle: LifecycleConfig | None = None,
-    offloader: OffloaderConfig | None = None,
-    limits: EngineLimits | None = None,
-    health_timeout: float = 5.0,
     components: Components | None = None,
     resources: EngineResources | None = None,
-    log_content: bool = False,
     engine_id: str | None = None,
 ) -> RetrievalEngine:
-    """Create an engine (not yet initialised) from configuration layers.
+    """Create an engine (not yet initialised).
 
-    ``limits`` raises the upper bounds the other settings are validated against.
+    ``config`` is the single typed configuration object; ``components`` and
+    ``resources`` are explicit injections. Injected components stay owned by the
+    caller and are never closed by the engine.
 
     Example:
         ```python
-        engine = create_retrieval_engine(retrieval=RetrievalConfig(default_top_k=5))
+        engine = create_retrieval_engine(EngineConfig(retrieval=RetrievalConfig(default_top_k=5)))
         async with engine:
-            await engine.ingest(documents, scope=Scope(tenant_id="acme"))
-            result = await engine.retrieve("question", scope=Scope(tenant_id="acme"))
+            scope = Scope(tenant_id="acme")
+            await engine.ingest(IngestionRequest(documents=documents, scope=scope))
+            result = await engine.retrieve(RetrievalRequest(query="question", scope=scope))
         ```
     """
-    config = EngineConfig(
-        ingestion=ingestion or IngestionConfig(),
-        retrieval=retrieval or RetrievalConfig(),
-        lifecycle=lifecycle or LifecycleConfig(),
-        offloader=offloader or OffloaderConfig(),
-        limits=limits or EngineLimits(),
-        health_timeout=health_timeout,
-        log_content=log_content,
-    )
     return RetrievalEngine(config, components, resources, engine_id=engine_id)
 
 

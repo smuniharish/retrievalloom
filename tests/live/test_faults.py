@@ -31,12 +31,19 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from retrievalloom import (
+    BackfillRequest,
     Components,
+    DeleteRequest,
     IngestionConfig,
+    IngestionRequest,
     LifecycleConfig,
+    RebuildRequest,
     RetrievalConfig,
     RetrievalLoomError,
+    RetrievalRequest,
     Scope,
+    StatusRequest,
+    TaskWaitRequest,
 )
 from retrievalloom.domain.records import DocumentState, TaskState
 from retrievalloom.domain.reports import HealthStatus
@@ -222,7 +229,7 @@ async def until_ok[T](make: Any, what: str, seconds: float = 45) -> T:
 
 async def found(engine: RetrievalEngine, query: str) -> tuple[set[str], Any]:
     """Document ids retrieved for ``query`` and the result."""
-    result = await engine.retrieve(query, scope=SCOPE, top_k=50)
+    result = await engine.retrieve(RetrievalRequest(query=query, scope=SCOPE, top_k=50))
     return {source.document_id for item in result.evidence for source in item.sources}, result
 
 
@@ -253,9 +260,9 @@ async def test_postgres_pause_mid_ingest(ready: Services, pg_store: PostgresMeta
         Components(metadata_store=pg_store, embedding=HashEmbedding()),
         lifecycle=LifecycleConfig(background=False),
     ) as engine:
-        await engine.ingest(docs("base", 10), scope=SCOPE)
+        await engine.ingest(IngestionRequest(documents=docs("base", 10), scope=SCOPE))
         batch = docs("frozen", 200)
-        task = asyncio.create_task(engine.ingest(batch, scope=SCOPE))
+        task = asyncio.create_task(engine.ingest(IngestionRequest(documents=batch, scope=SCOPE)))
         await asyncio.sleep(0.05)
         await ready.postgres.pause()
         report, error, seconds = await outcome(task, "ingest during pause")
@@ -264,15 +271,21 @@ async def test_postgres_pause_mid_ingest(ready: Services, pg_store: PostgresMeta
         else:  # it finished before the pause took effect: it must then be durable
             assert report is not None
         _, read_error, read_seconds = await outcome(
-            engine.retrieve("baseword", scope=SCOPE), "retrieve during pause"
+            engine.retrieve(RetrievalRequest(query="baseword", scope=SCOPE)),
+            "retrieve during pause",
         )
         assert_retryable(read_error, "retrieve during pause")
-        _, delete_error, _ = await outcome(engine.delete(["base-0"], scope=SCOPE), "delete")
+        _, delete_error, _ = await outcome(
+            engine.delete(DeleteRequest(document_ids=["base-0"], scope=SCOPE)), "delete"
+        )
         assert_retryable(delete_error, "delete during pause")
         await wait_health(engine, healthy=False)
 
         await ready.postgres.unpause()
-        retried = await until_ok(lambda: engine.ingest(batch, scope=SCOPE), "ingest after unpause")
+        retried = await until_ok(
+            lambda: engine.ingest(IngestionRequest(documents=batch, scope=SCOPE)),
+            "ingest after unpause",
+        )
         assert {item.document_id for item in retried.documents} == {item.id for item in batch}
         assert not [item for item in retried.documents if item.error is not None]
         ids, result = await found(engine, "frozenword")
@@ -304,30 +317,42 @@ async def test_postgres_restart_under_background_lifecycle(
     async with running_engine(
         Components(metadata_store=pg_store, embedding=HashEmbedding()), lifecycle=lifecycle
     ) as engine:
-        await engine.ingest(docs("before", 20), scope=SCOPE)
-        task = asyncio.create_task(engine.ingest(docs("during", 100), scope=SCOPE))
+        await engine.ingest(IngestionRequest(documents=docs("before", 20), scope=SCOPE))
+        task = asyncio.create_task(
+            engine.ingest(IngestionRequest(documents=docs("during", 100), scope=SCOPE))
+        )
         await asyncio.sleep(0.05)
         await ready.postgres.stop()
         _, error, seconds = await outcome(task, "ingest during stop")
         if error is not None:
             assert_retryable(error, "ingest during stop")
-        _, read_error, _ = await outcome(engine.retrieve("beforeword", scope=SCOPE), "retrieve")
+        _, read_error, _ = await outcome(
+            engine.retrieve(RetrievalRequest(query="beforeword", scope=SCOPE)), "retrieve"
+        )
         assert_retryable(read_error, "retrieve during stop")
-        _, status_error, _ = await outcome(engine.status(scope=SCOPE), "status during stop")
+        _, status_error, _ = await outcome(
+            engine.status(StatusRequest(scope=SCOPE)), "status during stop"
+        )
         assert_retryable(status_error, "status during stop")
         await wait_health(engine, healthy=False)
         await asyncio.sleep(1.0)  # background rounds fail meanwhile
 
         await ready.postgres.start()
         await ready.postgres_ready()
-        await until_ok(lambda: engine.ingest(docs("during", 100), scope=SCOPE), "re-ingest")
-        await until_ok(lambda: engine.ingest(docs("after", 20), scope=SCOPE), "ingest after")
+        await until_ok(
+            lambda: engine.ingest(IngestionRequest(documents=docs("during", 100), scope=SCOPE)),
+            "re-ingest",
+        )
+        await until_ok(
+            lambda: engine.ingest(IngestionRequest(documents=docs("after", 20), scope=SCOPE)),
+            "ingest after",
+        )
         # Nothing calls the lifecycle by hand: the background scheduler catches up.
         deadline = time.monotonic() + 30
-        status = await engine.status(scope=SCOPE)
+        status = await engine.status(StatusRequest(scope=SCOPE))
         while unsettled_coverage(status) and time.monotonic() < deadline:
             await asyncio.sleep(0.5)
-            status = await engine.status(scope=SCOPE)
+            status = await engine.status(StatusRequest(scope=SCOPE))
         assert not unsettled_coverage(status), status.coverage
         assert status.documents_active == 140
         for prefix in ("before", "during", "after"):
@@ -360,8 +385,10 @@ async def recover_dense(engine: RetrievalEngine) -> None:
     status = await converge(engine, SCOPE)
     if unsettled_coverage(status):
         emit(f"\nFAULT backfill needed after outage: {unsettled_coverage(status)}")
-        task = await engine.backfill(scope=SCOPE)
-        assert (await engine.wait_for(task, timeout=60)).state is TaskState.SUCCEEDED
+        task = await engine.backfill(BackfillRequest(scope=SCOPE))
+        assert (
+            await engine.wait_for(TaskWaitRequest(task=task, timeout=60))
+        ).state is TaskState.SUCCEEDED
         status = await converge(engine, SCOPE)
     assert not unsettled_coverage(status), status.coverage
 
@@ -388,7 +415,7 @@ async def test_qdrant_pause_degrades_retrieval(
         ingestion=IngestionConfig(index_wait_timeout=15),
         lifecycle=LifecycleConfig(background=False),
     ) as engine:
-        await engine.ingest(docs("base", 20), scope=SCOPE)
+        await engine.ingest(IngestionRequest(documents=docs("base", 20), scope=SCOPE))
         _, result = await found(engine, "baseword")
         assert result.status is ResultStatus.COMPLETE
 
@@ -402,7 +429,9 @@ async def test_qdrant_pause_degrades_retrieval(
         assert degraded_seconds < retrieval.request_timeout + 5
 
         started = time.perf_counter()
-        report = await bounded(engine.ingest(docs("paused", 5), scope=SCOPE), "ingest")
+        report = await bounded(
+            engine.ingest(IngestionRequest(documents=docs("paused", 5), scope=SCOPE)), "ingest"
+        )
         ingest_seconds = time.perf_counter() - started
         codes = {warning.code for warning in report.warnings}
         assert codes & {"stage_failed_degraded", "index_wait_timeout"}, report.warnings
@@ -441,18 +470,18 @@ async def test_qdrant_restart_during_rebuild(
         retrieval=retrieval,
         lifecycle=LifecycleConfig(background=False, max_attempts=2),
     ) as engine:
-        await engine.ingest(docs("base", 300), scope=SCOPE)
+        await engine.ingest(IngestionRequest(documents=docs("base", 300), scope=SCOPE))
         await ready.qdrant.stop()
-        task = await engine.rebuild(scope=SCOPE, channel="index", method="dense")
+        task = await engine.rebuild(RebuildRequest(scope=SCOPE, channel="index", method="dense"))
         waited, error, seconds = await outcome(
-            engine.wait_for(task, timeout=30), "rebuild during stop"
+            engine.wait_for(TaskWaitRequest(task=task, timeout=30)), "rebuild during stop"
         )
         if error is not None:
             assert isinstance(error, OperationTimeoutError), error
         else:
             assert waited is not None
             assert waited.state is TaskState.FAILED, waited
-        status = await engine.status(scope=SCOPE)
+        status = await engine.status(StatusRequest(scope=SCOPE))
         dense = [g for g in status.generations if g.method == "index.dense"]
         assert [g.state.value for g in dense].count("active") == 1, dense  # old one serves
         ids, degraded = await bounded(found(engine, "baseword"), "retrieve during stop")
@@ -464,15 +493,18 @@ async def test_qdrant_restart_during_rebuild(
         await ready.qdrant.start()
         await ready.qdrant_ready()
         again = await until_ok(
-            lambda: engine.rebuild(scope=SCOPE, channel="index", method="dense"), "rebuild"
+            lambda: engine.rebuild(RebuildRequest(scope=SCOPE, channel="index", method="dense")),
+            "rebuild",
         )
-        final = await bounded(engine.wait_for(again, timeout=HANG_BOUND - 5), "rebuild")
+        final = await bounded(
+            engine.wait_for(TaskWaitRequest(task=again, timeout=HANG_BOUND - 5)), "rebuild"
+        )
         assert final.state is TaskState.SUCCEEDED, final
         await recover_dense(engine)
         _, result = await found(engine, "baseword")
         assert result.status is ResultStatus.COMPLETE, result.warnings
         await wait_health(engine, healthy=True)
-        status = await engine.status(scope=SCOPE)
+        status = await engine.status(StatusRequest(scope=SCOPE))
         dense = [g for g in status.generations if g.method == "index.dense"]
         assert [g.state.value for g in dense].count("active") == 1, dense
     state = "timeout" if error is not None else (waited.state.value if waited else "?")

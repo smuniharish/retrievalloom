@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from retrievalloom import Components, LifecycleConfig, Scope
+from retrievalloom import Components, LifecycleConfig, RetrievalRequest, Scope
 from retrievalloom.domain.records import DocumentState, GenerationState
 from tests.fakes import HashEmbedding
 from tests.live._reliability_helpers import (
@@ -179,7 +179,9 @@ async def answers_of(
     for scope_name, texts in queries.items():
         answers[scope_name] = {}
         for text in texts:
-            result = await engine.retrieve(text, scope=Scope(tenant_id=scope_name), top_k=TOP_K)
+            result = await engine.retrieve(
+                RetrievalRequest(query=text, scope=Scope(tenant_id=scope_name), top_k=TOP_K)
+            )
             answers[scope_name][text] = [
                 f"{source.scope.tenant_id}/{source.document_id}"
                 for item in result.evidence

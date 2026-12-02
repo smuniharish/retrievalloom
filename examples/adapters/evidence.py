@@ -1,15 +1,11 @@
-"""Custom evidence components: percentile normaliser, weighted CombSUM, near-duplicate
-dedup and a document-diversity consolidator."""
+"""Custom evidence components: percentile normaliser, weighted CombSUM and consolidation."""
 
 from __future__ import annotations
 
-import re
 from typing import TYPE_CHECKING
 
 from retrievalloom.contracts.component import ComponentInfo, make_info
 from retrievalloom.contracts.evidence import (
-    DeduplicatorABC,
-    DedupResult,
     EvidenceConsolidatorABC,
     FusedEntry,
     FusionABC,
@@ -18,10 +14,8 @@ from retrievalloom.contracts.evidence import (
 from retrievalloom.domain.retrieval import NLILabel
 from retrievalloom.errors import ConfigurationError, TenantIsolationError
 from retrievalloom.evidence.consolidation import HierarchicalConsolidator
-from retrievalloom.evidence.dedup import IdentityAndHashDeduplicator, merge_candidates, unique
 from retrievalloom.evidence.fusion import _clean, order_fused, resolve_weights
 from retrievalloom.evidence.normalizers import oriented_scores
-from retrievalloom.index.text import fold
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -29,8 +23,6 @@ if TYPE_CHECKING:
     from retrievalloom.contracts.component import ComponentContext
     from retrievalloom.contracts.evidence import ConsolidationContext, RankedEntry
     from retrievalloom.domain.retrieval import Candidate, Evidence
-
-_WORD = re.compile(r"\w+", re.UNICODE)
 
 
 def percentiles(entries: Sequence[RankedEntry]) -> dict[str, float]:
@@ -118,72 +110,6 @@ class WeightedCombSUMFusion(FusionABC):
             for item_id, value in (await self._normalizer.normalize(entries)).items():
                 totals[item_id] = totals.get(item_id, 0.0) + resolved[source] * value
         return order_fused(totals, cleaned)
-
-
-def _shingles(text: str, size: int) -> frozenset[tuple[str, ...]]:
-    words = _WORD.findall(fold(text))
-    if len(words) < size:
-        return frozenset({tuple(words)}) if words else frozenset()
-    return frozenset(tuple(words[i : i + size]) for i in range(len(words) - size + 1))
-
-
-class NearDuplicateDeduplicator(DeduplicatorABC):
-    """Identity + content-hash dedup, then Jaccard similarity of word shingles.
-
-    Catches the same paragraph pasted into two documents with small edits (a FAQ copied
-    into a release note, a boilerplate disclaimer). Never merges across scopes; the first
-    candidate of a group (best-first) is the representative and every source and hit of
-    the group is kept.
-
-    Args:
-        threshold: Minimum Jaccard similarity to merge (0, 1].
-        shingle_size: Words per shingle.
-    """
-
-    def __init__(self, *, threshold: float = 0.8, shingle_size: int = 3) -> None:
-        if not 0 < threshold <= 1 or shingle_size < 1:
-            raise ConfigurationError("threshold must be in (0, 1] and shingle_size >= 1")
-        self._threshold = threshold
-        self._size = shingle_size
-        self._exact = IdentityAndHashDeduplicator()
-        self._info = make_info(
-            component="deduplicator",
-            implementation="near-duplicate",
-            version="1",
-            config={"threshold": threshold, "shingle_size": shingle_size},
-        )
-
-    @property
-    def info(self) -> ComponentInfo:
-        """Component identity."""
-        return self._info
-
-    async def deduplicate(self, candidates: Sequence[Candidate]) -> DedupResult:
-        """Merge exact duplicates, then near duplicates within each scope."""
-        exact = await self._exact.deduplicate(candidates)
-        groups: list[tuple[Candidate, frozenset[tuple[str, ...]], list[Candidate]]] = []
-        for candidate in exact.kept:
-            shingles = _shingles(candidate.text or "", self._size)
-            for head, head_shingles, members in groups:
-                if head.scope.key != candidate.scope.key or not shingles or not head_shingles:
-                    continue
-                overlap = len(shingles & head_shingles) / len(shingles | head_shingles)
-                if overlap >= self._threshold:
-                    members.append(candidate)
-                    break
-            else:
-                groups.append((candidate, shingles, []))
-        merged = {key: list(values) for key, values in exact.merged.items()}
-        kept: list[Candidate] = []
-        for head, _, members in groups:
-            kept.append(merge_candidates(head, members))
-            for member in members:
-                merged.setdefault(head.candidate_id, []).extend(
-                    [member.candidate_id, *merged.pop(member.candidate_id, [])]
-                )
-        return DedupResult(
-            kept=tuple(kept), merged={key: unique(values) for key, values in merged.items()}
-        )
 
 
 def _document(candidate: Candidate) -> str:

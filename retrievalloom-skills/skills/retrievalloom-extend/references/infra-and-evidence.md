@@ -91,7 +91,8 @@ and test it with `ScoreNormalizerContract`.
 ## Deduplicator and consolidator
 
 `DeduplicatorABC.deduplicate(candidates)` returns
-`DedupResult(kept, merged)`. Merge duplicates without losing any source or
+`DedupResult(kept, merged)`. Merge repeated references to the same scoped object, not
+independent documents with identical content, without losing any source or
 hit, keep the best candidate first, and pass unrelated candidates through in
 order. `DeduplicatorContract` checks these rules.
 

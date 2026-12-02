@@ -15,6 +15,7 @@ import pytest
 pytest.importorskip("neo4j", reason="install the `examples` dependency group")
 
 from examples.adapters import Neo4jGraphStore, PgVectorStore
+from retrievalloom.contracts.indexes import GraphDirection
 from retrievalloom.domain.filters import And, Eq, In, Not
 from retrievalloom.domain.hashing import random_id
 from retrievalloom.errors import ComponentContractError, ConfigurationError
@@ -73,13 +74,17 @@ class TestNeo4jGraphStore(SharedResources, GraphStoreContract):
     async def test_two_hop_paths_and_generation_isolation(self, component: Any) -> None:
         """Depth counts entity hops; paths run seed -> relationship -> entity."""
         await self.build(component, SCOPE, "gen_paths")
-        sub = await component.neighborhood(SCOPE, "gen_paths", [ENTITY_PY], 2, 10)
+        sub = await component.neighborhood(
+            SCOPE, "gen_paths", [ENTITY_PY], 2, 10, GraphDirection.BOTH
+        )
         assert [(n.object_id, n.distance) for n in sub.nodes] == [(ENTITY_ASYNC, 1)]
         assert sub.nodes[0].path[0] == ENTITY_PY
         assert sub.nodes[0].path[-1] == ENTITY_ASYNC
         assert await component.find_entities(SCOPE, "other_gen", ["python"], 10) == []
         with pytest.raises(ConfigurationError):
-            await component.neighborhood(SCOPE, "gen_paths", [ENTITY_PY], 6, 10)
+            await component.neighborhood(
+                SCOPE, "gen_paths", [ENTITY_PY], 6, 10, GraphDirection.BOTH
+            )
 
     async def test_relationship_needs_endpoints(self, component: Any) -> None:
         """Dangling relationships are rejected and the batch is rolled back."""

@@ -167,7 +167,9 @@ class DeduplicatorContract(ComponentContract):
         for candidate in candidates:
             assert set(candidate.sources) <= kept_sources
             assert set(candidate.hits) <= kept_hits
-        assert len(result.kept) <= len(candidates)
+        assert [candidate.candidate_id for candidate in result.kept] == [
+            candidate.candidate_id for candidate in candidates
+        ]
         assert result.kept[0].candidate_id == candidates[0].candidate_id
 
     async def test_distinct_candidates_are_kept(self, component: Any) -> None:

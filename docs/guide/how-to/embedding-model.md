@@ -34,7 +34,15 @@ import hashlib
 import math
 from collections.abc import Sequence
 
-from retrievalloom import Components, DocumentInput, RetrievalEngine, Scope, TextRepresentation
+from retrievalloom import (
+    IngestionRequest,
+    RetrievalRequest,
+    Components,
+    DocumentInput,
+    RetrievalEngine,
+    Scope,
+    TextRepresentation,
+)
 from retrievalloom.contracts.component import ComponentContext, ComponentInfo, make_info
 from retrievalloom.contracts.models import EmbeddingModelABC
 from retrievalloom.runtime.offloader import Offloader, WorkloadKind
@@ -89,15 +97,17 @@ async def main() -> None:
     scope = Scope(tenant_id="acme")
     async with RetrievalEngine(components=Components(embedding=HashEmbedding())) as engine:
         await engine.ingest(
-            [
-                DocumentInput(
-                    id="a",
-                    representations=[TextRepresentation(text="the event loop runs coroutines")],
-                )
-            ],
-            scope=scope,
+            IngestionRequest(
+                documents=[
+                    DocumentInput(
+                        id="a",
+                        representations=[TextRepresentation(text="the event loop runs coroutines")],
+                    )
+                ],
+                scope=scope,
+            )
         )
-        result = await engine.retrieve("event loop", scope=scope)
+        result = await engine.retrieve(RetrievalRequest(query="event loop", scope=scope))
         print([hit.method.key for hit in result.evidence[0].provenance.hits])
 
 

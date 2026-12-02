@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from retrievalloom import EngineResources, Scope, create_retrieval_engine
+from retrievalloom import EngineResources, RetrievalRequest, Scope, create_retrieval_engine
 
 DATA = Path("var/retrievalloom")
 
@@ -13,7 +13,9 @@ DATA = Path("var/retrievalloom")
 async def main() -> None:
     engine = create_retrieval_engine(resources=EngineResources(data_dir=DATA))
     async with engine:
-        result = await engine.retrieve("password reset", scope=Scope(tenant_id="acme"))
+        result = await engine.retrieve(
+            RetrievalRequest(query="password reset", scope=Scope(tenant_id="acme"))
+        )
         # Prints "partial" on the first request after each restart.
         print(result.status.value, [w.code.value for w in result.warnings])
         for item in result.evidence:

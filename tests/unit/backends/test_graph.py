@@ -11,6 +11,7 @@ import pytest
 from retrievalloom.contracts.component import make_info
 from retrievalloom.contracts.indexes import (
     GenerationSpec,
+    GraphDirection,
     GraphNode,
     GraphStoreABC,
     GraphSubgraph,
@@ -48,6 +49,7 @@ if TYPE_CHECKING:
 
 SCOPE = Scope(tenant_id="tenant-a")
 OTHER = Scope(tenant_id="tenant-b")
+BOTH = GraphDirection.BOTH
 NAMES: dict[str, str] = {}
 ENTITY_METHOD = MethodRef(channel=Channel.GRAPH, method="graph.entity")
 
@@ -207,9 +209,15 @@ class ScriptedGraphStore(GraphStoreABC):
         ]
 
     async def neighborhood(
-        self, scope: Scope, generation_id: str, seeds: Sequence[str], depth: int, limit: int
+        self,
+        scope: Scope,
+        generation_id: str,
+        seeds: Sequence[str],
+        depth: int,
+        limit: int,
+        direction: GraphDirection,
     ) -> GraphSubgraph:
-        self.calls.append(("hood", (list(seeds), depth, limit)))
+        self.calls.append(("hood", (list(seeds), depth, limit, direction)))
         return self.subgraph
 
     async def create_generation(self, scope: Scope, spec: GenerationSpec) -> None:
@@ -235,7 +243,7 @@ class ScriptedGraphStore(GraphStoreABC):
 
 
 @pytest.mark.parametrize("kwargs", [{"depth": 0}, {"max_ngram": 0}, {"seed_limit": 0}])
-def test_retriever_rejects_invalid_configuration(kwargs: dict[str, int]) -> None:
+def test_retriever_rejects_invalid_configuration(kwargs: dict[str, Any]) -> None:
     with pytest.raises(ConfigurationError):
         NeighborhoodGraphRetriever(**kwargs)
 
@@ -274,7 +282,7 @@ async def test_retriever_ranks_seeds_then_neighbours_and_skips_duplicates() -> N
     hits = await retriever.retrieve(SCOPE, "gen", "Seed near", store, 3)
     assert store.calls == [
         ("find", (["seed near", "seed", "near"], 3)),
-        ("hood", ([seed], 2, 3)),
+        ("hood", ([seed], 2, 3, GraphDirection.OUTGOING)),
     ]
     assert label(hits[0].object_ref.object_id) == "seed"
     assert {label(hit.object_ref.object_id) for hit in hits[1:]} == {"near", "rel"}
@@ -311,6 +319,8 @@ def test_ladybug_configuration() -> None:
 
     with pytest.raises(ConfigurationError):
         LadybugGraphStore(buffer_pool_size=-1)
+    with pytest.raises(ConfigurationError):
+        LadybugGraphStore(buffer_pool_size=0)
     assert not LadybugGraphStore().capabilities.durable
     assert LadybugGraphStore("graph.lbug").capabilities.durable
 
@@ -502,13 +512,13 @@ async def test_ladybug_neighborhood_paths_and_limits(graph: LadybugGraphStore) -
         ],
     )
     with pytest.raises(ConfigurationError):
-        await graph.neighborhood(SCOPE, "gen", [oid("a")], 0, 5)
+        await graph.neighborhood(SCOPE, "gen", [oid("a")], 0, 5, BOTH)
     with pytest.raises(ConfigurationError):
-        await graph.neighborhood(SCOPE, "gen", [oid("a")], 6, 5)
-    assert await graph.neighborhood(SCOPE, "gen", [], 1, 5) == GraphSubgraph()
-    assert await graph.neighborhood(SCOPE, "gen", [oid("a")], 1, 0) == GraphSubgraph()
+        await graph.neighborhood(SCOPE, "gen", [oid("a")], 6, 5, BOTH)
+    assert await graph.neighborhood(SCOPE, "gen", [], 1, 5, BOTH) == GraphSubgraph()
+    assert await graph.neighborhood(SCOPE, "gen", [oid("a")], 1, 0, BOTH) == GraphSubgraph()
 
-    both = await graph.neighborhood(SCOPE, "gen", [oid("a"), oid("b")], 2, 10)
+    both = await graph.neighborhood(SCOPE, "gen", [oid("a"), oid("b")], 2, 10, BOTH)
     distances = {label(node.object_id): node.distance for node in both.nodes}
     assert distances == {"c": 1, "d": 2}
     # c is reached from both seeds at the same length: the smallest path wins.
@@ -516,9 +526,42 @@ async def test_ladybug_neighborhood_paths_and_limits(graph: LadybugGraphStore) -
     assert c_node.path == min((oid("a"), oid("r1"), oid("c")), (oid("b"), oid("r2"), oid("c")))
     assert {label(node.object_id) for node in both.relationships} == {"r1", "r2", "r3"}
 
-    limited = await graph.neighborhood(SCOPE, "gen", [oid("a")], 2, 1)
+    limited = await graph.neighborhood(SCOPE, "gen", [oid("a")], 2, 1, BOTH)
     assert [label(node.object_id) for node in limited.nodes] == ["c"]
     assert len(limited.relationships) == 1
+
+    async def reached(seed: str, direction: GraphDirection) -> dict[str, int]:
+        hood = await graph.neighborhood(SCOPE, "gen", [oid(seed)], 2, 10, direction)
+        return {label(node.object_id): node.distance for node in hood.nodes}
+
+    # Directed traversal never walks r2 backwards from c to b.
+    assert await reached("a", GraphDirection.OUTGOING) == {"c": 1, "d": 2}
+    assert await reached("a", BOTH) == {"b": 2, "c": 1, "d": 2}
+    assert await reached("c", GraphDirection.INCOMING) == {"a": 1, "b": 1}
+    assert await reached("d", GraphDirection.OUTGOING) == {}
+    assert await reached("d", GraphDirection.INCOMING) == {"a": 2, "b": 2, "c": 1}
+
+
+@pytest.mark.graph
+async def test_ladybug_undirected_relationship_is_walkable_from_both_ends(
+    graph: LadybugGraphStore,
+) -> None:
+    undirected = relation("sib", "a", "b").model_copy(
+        update={"payload": {**relation("sib", "a", "b").payload, "directed": False}}
+    )
+    await graph.write(SCOPE, "gen", [entity("a"), entity("b"), entity("c"), undirected])
+    await graph.write(SCOPE, "gen", [relation("dir", "b", "c")])
+
+    async def reached(seed: str) -> set[str]:
+        hood = await graph.neighborhood(SCOPE, "gen", [oid(seed)], 1, 10, GraphDirection.OUTGOING)
+        return {label(node.object_id) for node in hood.nodes}
+
+    assert await reached("a") == {"b"}
+    assert await reached("b") == {"a", "c"}
+    assert await reached("c") == set()  # the directed relationship is never reversed
+    # Rewriting the relationship as directed drops the reverse links.
+    await graph.write(SCOPE, "gen", [relation("sib", "a", "b")])
+    assert await reached("b") == {"c"}
 
 
 @pytest.mark.graph
@@ -527,7 +570,7 @@ async def test_ladybug_relationship_rewrite_moves_links(graph: LadybugGraphStore
         SCOPE, "gen", [entity("a"), entity("b"), entity("c"), relation("r", "a", "b")]
     )
     await graph.write(SCOPE, "gen", [relation("r", "a", "c")])
-    hood = await graph.neighborhood(SCOPE, "gen", [oid("a")], 1, 10)
+    hood = await graph.neighborhood(SCOPE, "gen", [oid("a")], 1, 10, BOTH)
     assert [label(node.object_id) for node in hood.nodes] == ["c"]
     stats = await graph.seal(SCOPE, "gen")
     assert stats.details == {"entity": 3, "relationship": 1}
@@ -567,7 +610,7 @@ async def test_retriever_over_ladybug(graph: LadybugGraphStore) -> None:
             relation("has", "aio", "ev"),
         ],
     )
-    retriever = NeighborhoodGraphRetriever(depth=2)
+    retriever = NeighborhoodGraphRetriever(depth=2, direction=BOTH)
     hits = await retriever.retrieve(SCOPE, "gen", "the event loop in python", graph, 10)
     labels = [label(hit.object_ref.object_id) for hit in hits]
     # Seeds (named in the query) come first, then their neighbourhood.
@@ -575,3 +618,16 @@ async def test_retriever_over_ladybug(graph: LadybugGraphStore) -> None:
     assert set(labels) == {"py", "ev", "aio", "part", "has"}
     assert all(hit.backend_id == "ladybug" for hit in hits)
     assert await retriever.retrieve(OTHER, "gen", "python", graph, 10) == []
+
+    async def found(query: str, direction: GraphDirection) -> set[str]:
+        directed = NeighborhoodGraphRetriever(depth=2, direction=direction)
+        return {
+            label(hit.object_ref.object_id)
+            for hit in await directed.retrieve(SCOPE, "gen", query, graph, 10)
+        }
+
+    # py and ev are only relationship targets: outgoing traversal stops at the seeds.
+    assert await found("python", GraphDirection.OUTGOING) == {"py"}
+    assert await found("python", GraphDirection.INCOMING) == {"py", "part", "aio"}
+    assert await found("asyncio", GraphDirection.OUTGOING) == {"aio", "part", "has", "py", "ev"}
+    assert await found("asyncio", GraphDirection.INCOMING) == {"aio"}

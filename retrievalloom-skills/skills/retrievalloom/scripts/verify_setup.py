@@ -1,12 +1,21 @@
 """Check that RetrievalLoom is installed and works in this Python environment.
 
-Runs offline, never downloads a model, and changes nothing outside memory. Prints
-one PASS, FAIL, or INFO line per check:
+Runs offline, never downloads a model, and changes nothing outside memory. Every
+version constraint comes from the installed retrievalloom package metadata, so
+this script never disagrees with pyproject.toml. Prints one line per check:
 
-    python scripts/verify_setup.py                       # core; extras reported
-    python scripts/verify_setup.py --require postgres    # fail when an extra is missing
-    python scripts/verify_setup.py --model-dir models    # where the FlashRank model lives
-    python scripts/verify_setup.py --json                # one JSON object on stdout
+    PASS  the check succeeded
+    WARN  it works, but degraded (for example the reranker model is missing)
+    FAIL  it does not work
+    INFO  an optional extra or probe was not requested
+
+    python scripts/verify_setup.py                         # core; extras reported
+    python scripts/verify_setup.py --require postgres      # fail when an extra is missing
+    python scripts/verify_setup.py --model-dir models      # where the FlashRank model lives
+    python scripts/verify_setup.py --require-reranker      # a missing model is a failure
+    python scripts/verify_setup.py --config engine.json    # validate an EngineConfig file
+    python scripts/verify_setup.py --strict                # warnings fail too
+    python scripts/verify_setup.py --json                  # one JSON object on stdout
 
 Optional services are probed only when their environment variables are set:
 
@@ -14,7 +23,9 @@ Optional services are probed only when their environment variables are set:
     RETRIEVALLOOM_QDRANT_URL     Qdrant server URL; lists collections
     RETRIEVALLOOM_QDRANT_API_KEY optional Qdrant API key
 
-Exit codes: 0 every check passed, 1 a check failed.
+Needs the `packaging` distribution (installed with retrievalloom's dependencies).
+
+Exit codes: 0 nothing failed (warnings allowed unless --strict), 1 otherwise.
 """
 
 from __future__ import annotations
@@ -25,12 +36,24 @@ import importlib
 import json
 import os
 import platform
-import re
 import sys
 from functools import partial
 from importlib import metadata
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
+from packaging.utils import canonicalize_name
+
+from retrievalloom import (
+    DeleteRequest,
+    EngineConfig,
+    IngestionRequest,
+    PurgeRequest,
+    RetrievalRequest,
+    StatusRequest,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
@@ -39,38 +62,10 @@ if TYPE_CHECKING:
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 
-type Range = tuple[tuple[int, ...], tuple[int, ...] | None]
-
-REQUIRED: dict[str, Range] = {
-    "agxai": ((1, 0, 3), (2,)),
-    "ahocorasick-rs": ((1, 0, 3), (2,)),
-    "aiosqlite": ((0, 22, 1), (1,)),
-    "alembic": ((1, 20, 1), (2,)),
-    "bm25s": ((0, 3, 16), (0, 4)),
-    "cachetools": ((8, 0, 1), (9,)),
-    "flashrank": ((0, 2, 10), (0, 3)),
-    "numpy": ((2, 5, 5), None),
-    "pydantic": ((2, 14, 3), (3,)),
-    "qdrant-client": ((1, 20, 0), (2,)),
-    "ranknexus": ((0, 1, 0), (0, 2)),
-    "rapidfuzz": ((3, 14, 6), (4,)),
-    "refresh-engine": ((1, 0, 1), (2,)),
-    "resourcera": ((0, 2, 1), (0, 3)),
-    "sqlalchemy": ((2, 1, 9), (2, 2)),
-    "structlog": ((26, 1, 0), None),
-}
-# extra -> (distribution, range, module to import or None)
-EXTRAS: dict[str, list[tuple[str, Range, str | None]]] = {
-    "graph": [("ladybug", ((0, 22, 3), (0, 23)), "ladybug")],
-    "structure": [("pytreesearch", ((1, 1, 1), (2,)), "treesearch")],
-    "postgres": [("asyncpg", ((0, 32, 0), None), "asyncpg")],
-    "testing": [
-        ("pytest", ((9, 2, 0), None), None),
-        ("pytest-asyncio", ((1, 5, 0), None), None),
-    ],
-}
+PACKAGE = "retrievalloom"
 
 failures: list[str] = []
+warnings: list[str] = []
 results: list[dict[str, str]] = []
 as_json = False
 
@@ -88,6 +83,11 @@ def report(passed: bool, message: str) -> bool:
     return passed
 
 
+def warn(message: str) -> None:
+    emit("WARN", message)
+    warnings.append(message)
+
+
 def installed(distribution: str) -> str | None:
     try:
         return metadata.version(distribution)
@@ -95,88 +95,129 @@ def installed(distribution: str) -> str | None:
         return None
 
 
-def release(version: str) -> tuple[int, ...]:
-    """The numeric release of a version string: "1.4.1.post1" -> (1, 4, 1)."""
-    numbers = []
-    for part in version.split(".")[:3]:
-        digits = re.match(r"\d+", part)
-        numbers.append(int(digits.group()) if digits else 0)
-    return tuple(numbers)
+def requirements() -> tuple[list[Requirement], dict[str, list[Requirement]]]:
+    """Core requirements and each extra's requirements, from the installed metadata.
+
+    A self-referencing extra such as ``all = retrievalloom[graph,structure,postgres]``
+    expands to the requirements of the extras it names.
+    """
+    parsed = [Requirement(text) for text in metadata.requires(PACKAGE) or ()]
+    core = [r for r in parsed if r.marker is None]
+    extras: dict[str, list[Requirement]] = {}
+    for extra in metadata.metadata(PACKAGE).get_all("Provides-Extra") or ():
+        extras[extra] = [
+            r for r in parsed if r.marker is not None and r.marker.evaluate({"extra": extra})
+        ]
+    for extra, members in extras.items():
+        expanded: list[Requirement] = []
+        for member in members:
+            if canonicalize_name(member.name) == PACKAGE:
+                expanded.extend(r for name in sorted(member.extras) for r in extras[name])
+            else:
+                expanded.append(member)
+        extras[extra] = expanded
+    return core, extras
 
 
-def describe(bounds: Range) -> str:
-    lowest, below = bounds
-    text = ">=" + ".".join(map(str, lowest))
-    return text + ("," + "<" + ".".join(map(str, below)) if below else "")
-
-
-def compatible(found: str | None, bounds: Range) -> bool:
-    lowest, below = bounds
+def satisfied(requirement: Requirement) -> tuple[bool, str]:
+    found = installed(requirement.name)
+    wanted = str(requirement.specifier) or "any version"
     if found is None:
-        return False
-    version = release(found)
-    return lowest <= version and (below is None or version < below)
+        return False, f"{requirement.name} is not installed ({wanted} required)"
+    ok = requirement.specifier.contains(found, prereleases=True)
+    return ok, f"{requirement.name} {found} ({wanted} required)"
+
+
+def modules_of(distribution: str) -> list[str]:
+    """Top-level import names the installed distribution provides."""
+    wanted = canonicalize_name(distribution)
+    return sorted(
+        module
+        for module, owners in metadata.packages_distributions().items()
+        if any(canonicalize_name(owner) == wanted for owner in owners)
+        and module.isidentifier()
+        and not module.startswith("_")
+    )
+
+
+def importable(distribution: str) -> str:
+    """An empty string when every top-level module imports, else the error."""
+    for module in modules_of(distribution):
+        try:
+            importlib.import_module(module)
+        except Exception as error:  # a broken wheel, for example missing DLLs
+            return f"; import {module} failed: {type(error).__name__}: {error}"
+    return ""
 
 
 def check_environment(required_extras: set[str]) -> bool:
-    report(
-        (3, 12) <= sys.version_info[:2] < (3, 15),
-        f"Python {platform.python_version()} (>=3.12,<3.15 required)",
-    )
-    version = installed("retrievalloom")
+    version = installed(PACKAGE)
     if version is None:
-        return report(False, "retrievalloom is not installed: pip install retrievalloom")
-    report(release(version)[:2] == (0, 2), f"retrievalloom {version} (0.2.x expected)")
-    for distribution, bounds in REQUIRED.items():
-        found = installed(distribution)
-        report(
-            compatible(found, bounds),
-            f"{distribution} {found or 'is not installed'} ({describe(bounds)} required)",
-        )
-    for extra, members in EXTRAS.items():
+        return report(False, f"{PACKAGE} is not installed: pip install {PACKAGE}")
+    supported = SpecifierSet(metadata.metadata(PACKAGE)["Requires-Python"] or "")
+    python = platform.python_version()
+    report(supported.contains(python, prereleases=True), f"Python {python} ({supported} required)")
+    report(True, f"{PACKAGE} {version}")
+    core, extras = requirements()
+    for requirement in core:
+        ok, message = satisfied(requirement)
+        if ok:
+            detail = importable(requirement.name)
+            ok, message = not detail, message + detail
+        report(ok, message)
+    unknown = required_extras - extras.keys()
+    for extra in sorted(unknown):
+        report(False, f"extra '{extra}' does not exist (known: {', '.join(sorted(extras))})")
+    for extra, members in extras.items():
         check_extra(extra, members, required=extra in required_extras)
     return not failures
 
 
-def check_extra(
-    extra: str, members: list[tuple[str, Range, str | None]], *, required: bool
-) -> None:
-    hint = f'pip install "retrievalloom[{extra}]"'
-    if all(installed(name) is None for name, _, _ in members):
+def check_extra(extra: str, members: list[Requirement], *, required: bool) -> None:
+    hint = f'pip install "{PACKAGE}[{extra}]"'
+    if all(installed(r.name) is None for r in members):
         if required:
             report(False, f"extra '{extra}' is not installed: {hint}")
         else:
             emit("INFO", f"extra '{extra}' not installed ({hint} to enable it)")
         return
-    for name, bounds, module in members:
-        found = installed(name)
-        ok = compatible(found, bounds)
-        detail = ""
-        if ok and module is not None:
-            try:
-                importlib.import_module(module)
-            except Exception as error:  # a broken wheel, for example missing DLLs
-                ok, detail = False, f"; import {module} failed: {type(error).__name__}: {error}"
-        report(
-            ok,
-            f"extra '{extra}': {name} {found or 'is not installed'} "
-            f"({describe(bounds)} required){detail}",
-        )
+    for requirement in members:
+        ok, message = satisfied(requirement)
+        if ok:
+            detail = importable(requirement.name)
+            ok, message = not detail, message + detail
+        if ok or required:
+            report(ok, f"extra '{extra}': {message}")
+        else:
+            warn(f"extra '{extra}' is partly installed and unusable: {message}; {hint}")
 
 
-def check_reranker_model(model_dir: Path | None) -> None:
+def check_config(path: Path) -> EngineConfig | None:
+    try:
+        config = EngineConfig.model_validate_json(path.read_text(encoding="utf-8"))
+    except Exception as error:
+        report(False, f"config {path}: {type(error).__name__}: {error}")
+        return None
+    report(True, f"config {path} is a valid EngineConfig")
+    return config
+
+
+def check_reranker_model(model_dir: Path | None, *, required: bool) -> None:
     from retrievalloom.evidence.rerank import FlashRankReranker
 
     directory = model_dir or Path.home() / ".cache" / "retrievalloom" / "models"
     path = FlashRankReranker(directory).model_path
     if path.is_file():
-        emit("INFO", f"FlashRank model found at {path}; the default reranker will load")
+        report(True, f"FlashRank model found at {path}; the default reranker will load")
+        return
+    message = (
+        f"FlashRank model not found at {path}; the default reranker is dropped at "
+        "startup and results keep the fused order (see references/rerank-and-nli.md)"
+    )
+    if required:
+        report(False, message)
     else:
-        emit(
-            "INFO",
-            f"FlashRank model not found at {path}; the default reranker is dropped at "
-            "startup and results keep the fused order (see references/rerank-and-nli.md)",
-        )
+        warn(message)
 
 
 async def check_engine() -> None:
@@ -203,49 +244,61 @@ async def check_engine() -> None:
         )
 
     engine = create_retrieval_engine(
-        retrieval=RetrievalConfig(reranking=RerankingConfig(enabled=False)),
-        lifecycle=LifecycleConfig(background=False),
+        EngineConfig(
+            retrieval=RetrievalConfig(reranking=RerankingConfig(enabled=False)),
+            lifecycle=LifecycleConfig(background=False),
+        )
     )
     async with engine:
         ingested = await engine.ingest(
-            [
-                document("loop", "The asyncio event loop runs coroutines.", "en"),
-                document("bm25", "BM25 ranks documents by term frequency.", "en"),
-                document("schleife", "Die asyncio Ereignisschleife plant Koroutinen.", "de"),
-            ],
-            scope=acme,
+            IngestionRequest(
+                documents=[
+                    document("loop", "The asyncio event loop runs coroutines.", "en"),
+                    document("bm25", "BM25 ranks documents by term frequency.", "en"),
+                    document("schleife", "Die asyncio Ereignisschleife plant Koroutinen.", "de"),
+                ],
+                scope=acme,
+            )
         )
-        await engine.ingest([document("other", "asyncio event loop internals", "en")], scope=globex)
+        await engine.ingest(
+            IngestionRequest(
+                documents=[document("other", "asyncio event loop internals", "en")], scope=globex
+            )
+        )
         report(
             not ingested.failed and not ingested.warnings,
             f"ingest: {sorted((k.value, v) for k, v in ingested.outcomes.items())}",
         )
 
-        result = await engine.retrieve("asyncio event loop", scope=acme)
+        result = await engine.retrieve(RetrievalRequest(query="asyncio event loop", scope=acme))
         found = [item.sources[0].document_id for item in result.evidence]
         methods = sorted(
             {hit.method.key for item in result.evidence for hit in item.provenance.hits}
         )
         report(
-            result.status is ResultStatus.COMPLETE and found[:1] == ["loop"],
-            f"retrieve: status={result.status.value}, evidence={found}, methods={methods}, "
-            f"warnings={[warning.code.value for warning in result.warnings]}",
+            result.status is not ResultStatus.EMPTY and found[:1] == ["loop"],
+            f"retrieve: status={result.status.value}, evidence={found}, methods={methods}",
         )
+        for warning in result.warnings:
+            where = warning.method or "engine"
+            warn(f"retrieve degraded: {where}: {warning.code.value}: {warning.message}")
         report("other" not in found, "scope isolation: another tenant's document is not visible")
 
-        german = await engine.retrieve("asyncio", scope=acme, filters=Eq(field="lang", value="de"))
+        german = await engine.retrieve(
+            RetrievalRequest(query="asyncio", scope=acme, filters=Eq(field="lang", value="de"))
+        )
         german_ids = [item.sources[0].document_id for item in german.evidence]
         report(german_ids == ["schleife"], f"metadata filter lang=de: {german_ids}")
 
-        deleted = await engine.delete(["loop"], scope=acme)
-        after = await engine.retrieve("asyncio event loop", scope=acme)
+        deleted = await engine.delete(DeleteRequest(document_ids=["loop"], scope=acme))
+        after = await engine.retrieve(RetrievalRequest(query="asyncio event loop", scope=acme))
         after_ids = [item.sources[0].document_id for item in after.evidence]
         report(
             deleted.deleted == ("loop",) and "loop" not in after_ids,
             f"delete hides the document: {after_ids}",
         )
-        purged = await engine.purge(["loop", "missing"], scope=acme)
-        status = await engine.status(scope=acme)
+        purged = await engine.purge(PurgeRequest(document_ids=["loop", "missing"], scope=acme))
+        status = await engine.status(StatusRequest(scope=acme))
         report(
             purged.purged == ("loop",)
             and purged.not_found == ("missing",)
@@ -253,7 +306,12 @@ async def check_engine() -> None:
             f"purge erases it: purged={list(purged.purged)}, active={status.documents_active}",
         )
         health = await engine.health()
-        report(health.status.value == "healthy", f"engine health: {health.status.value}")
+        if health.status.value == "healthy":
+            report(True, "engine health: healthy")
+        elif health.status.value == "degraded":
+            warn(f"engine health: degraded: {health.model_dump(mode='json')}")
+        else:
+            report(False, f"engine health: {health.model_dump(mode='json')}")
 
 
 async def check_postgres(dsn: str) -> None:
@@ -265,7 +323,9 @@ async def check_postgres(dsn: str) -> None:
         server = connection.get_server_version()
     finally:
         await connection.close()
-    report(value == 1, f"PostgreSQL reachable (server {server.major}.{server.minor})")
+    # Since PostgreSQL 10 the second number of "16.4" is what asyncpg calls micro.
+    release = f"{server.major}.{server.micro if server.major >= 10 else server.minor}"
+    report(value == 1, f"PostgreSQL reachable (server {release})")
 
 
 async def check_qdrant(url: str) -> None:
@@ -288,7 +348,7 @@ def main() -> int:
         "--require",
         action="append",
         default=[],
-        choices=sorted(EXTRAS),
+        metavar="EXTRA",
         help="Fail when this extra is missing (repeatable).",
     )
     parser.add_argument(
@@ -297,11 +357,22 @@ def main() -> int:
         default=None,
         help="RerankingConfig.model_dir to look in (default ~/.cache/retrievalloom/models).",
     )
+    parser.add_argument(
+        "--require-reranker",
+        action="store_true",
+        help="Fail, instead of warn, when the FlashRank model is missing.",
+    )
+    parser.add_argument(
+        "--config", type=Path, default=None, help="Validate this EngineConfig JSON file."
+    )
+    parser.add_argument("--strict", action="store_true", help="Fail when any check warns.")
     parser.add_argument("--json", action="store_true", help="Print one JSON object to stdout.")
     arguments = parser.parse_args()
     as_json = arguments.json
     if check_environment(set(arguments.require)):
-        check_reranker_model(arguments.model_dir)
+        if arguments.config is not None:
+            check_config(arguments.config)
+        check_reranker_model(arguments.model_dir, required=arguments.require_reranker)
         checks: list[Callable[[], Coroutine[Any, Any, None]]] = [check_engine]
         dsn = os.environ.get("RETRIEVALLOOM_DSN")
         if dsn:
@@ -319,12 +390,19 @@ def main() -> int:
                 asyncio.run(check())
             except Exception as error:  # report every failing check, then the summary
                 report(False, f"{name}: {type(error).__name__}: {error}")
-    summary = "All checks passed." if not failures else f"{len(failures)} check(s) failed."
+    ok = not failures and not (arguments.strict and warnings)
+    if failures:
+        summary = f"{len(failures)} check(s) failed."
+    elif warnings:
+        summary = f"Usable but degraded: {len(warnings)} warning(s)."
+    else:
+        summary = "All checks passed."
     if as_json:
-        print(json.dumps({"ok": not failures, "summary": summary, "checks": results}, indent=2))
+        payload = {"ok": ok, "degraded": bool(warnings), "summary": summary, "checks": results}
+        print(json.dumps(payload, indent=2))
     else:
         print(summary)
-    return 1 if failures else 0
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

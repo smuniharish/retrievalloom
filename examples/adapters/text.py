@@ -119,7 +119,8 @@ class GlossaryKeywordDictionary(KeywordDictionaryABC):
     File format: ``{"*": [{"canonical": "...", "aliases": [...]}, ...], "<tenant>": [...]}``.
     Entries under ``"*"`` apply to every tenant; tenant entries are appended. The file is
     read off the event loop at ``initialize``; call ``reload()`` after editing it, then
-    ``engine.rebuild(channel="index", method="keyword")`` so stored generations follow.
+    `engine.rebuild(RebuildRequest(scope=..., channel="index", method="keyword"))`
+    so stored generations follow.
 
     Args:
         path: Glossary JSON file.

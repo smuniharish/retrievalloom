@@ -11,8 +11,8 @@ from retrievalloom.domain.records import IngestOutcome
 from retrievalloom.domain.reports import DeleteReport, DocumentIngestResult, IngestReport
 from retrievalloom.domain.retrieval import (
     NLILabel,
+    ResolvedRetrievalRequest,
     ResultStatus,
-    RetrievalRequest,
     RetrievalResult,
     RetrievalSnapshot,
     RetrievalWarning,
@@ -38,7 +38,9 @@ async def runtime() -> AsyncIterator[XAIRuntime]:
         await instance.close()
 
 
-async def retrieval(*, rerank: float | None = None) -> tuple[RetrievalRequest, RetrievalResult]:
+async def retrieval(
+    *, rerank: float | None = None
+) -> tuple[ResolvedRetrievalRequest, RetrievalResult]:
     a = candidate(
         "a",
         final=0.9,
@@ -49,7 +51,7 @@ async def retrieval(*, rerank: float | None = None) -> tuple[RetrievalRequest, R
     b = candidate("b", final=0.8, span=(0, 10))
     c = candidate("c", final=0.4, document="d2", version=3, nli=[judgement(NLILabel.CONTRADICTION)])
     evidence, _ = await HierarchicalConsolidator().consolidate([a, b, c], context())
-    request = RetrievalRequest(request_id="req-1", scope=SCOPE, query="question", top_k=5)
+    request = ResolvedRetrievalRequest(request_id="req-1", scope=SCOPE, query="question", top_k=5)
     result = RetrievalResult(
         request_id="req-1",
         scope=SCOPE,
@@ -82,7 +84,7 @@ async def test_records_retrieval_and_links_in_the_active_run(runtime: XAIRuntime
         "scope_key": SCOPE.key,
         "status": "partial",
         "snapshot_seq": 7,
-        "warnings": ["timeout_partial"],
+        "warnings": ("timeout_partial",),
     }
     merged, other = result.evidence
     first, second = recorded.documents
@@ -92,13 +94,13 @@ async def test_records_retrieval_and_links_in_the_active_run(runtime: XAIRuntime
     assert first.score == merged.score
     assert first.content_reference == merged.evidence_id
     assert first.metadata == {
-        "document_ids": ["d1"],
-        "versions": [1, 2],
-        "objects": [segment.object_id for segment in merged.segments],
+        "document_ids": ("d1",),
+        "versions": (1, 2),
+        "objects": tuple(segment.object_id for segment in merged.segments),
         "has_contradiction": True,
     }
     assert second.content_reference == other.evidence_id
-    assert second.metadata["versions"] == [3]
+    assert second.metadata["versions"] == (3,)
 
     merged_links = await links(runtime, run, merged.evidence_id)
     assert [(link.source_id, link.relation) for link in merged_links] == [
@@ -143,7 +145,7 @@ async def test_rejects_a_run_of_another_tenant(runtime: XAIRuntime) -> None:
         await recorder.record_retrieval(request, result)
     with pytest.raises(TenantIsolationError):
         await recorder.record_ingestion(DeleteReport(scope=SCOPE))
-    assert foreign.execution.retrievals == []
+    assert foreign.execution.retrievals == ()
 
 
 async def test_records_ingestion_and_deletion_counts(runtime: XAIRuntime) -> None:

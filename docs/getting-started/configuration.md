@@ -53,9 +53,9 @@ config = EngineConfig(
 engine = RetrievalEngine(config, resources=EngineResources(data_dir=Path("rl-data")))
 ```
 
-If you prefer keyword arguments, `create_retrieval_engine(ingestion=...,
-retrieval=..., lifecycle=..., offloader=..., limits=..., health_timeout=...,
-components=..., resources=...)` builds the same engine.
+`create_retrieval_engine(config, components=..., resources=...)` builds the
+same engine. Configuration always travels as one `EngineConfig`; components
+and resources are explicit injections that the application keeps owning.
 
 `EngineConfig.health_timeout` (default `5` seconds) bounds each component
 check that `health()` runs. Raise it when a remote backend answers health
@@ -158,10 +158,6 @@ it reduces a configured value, the result carries a `limit_clamped` warning of
 severity `info` naming the setting, the requested value and the applied value.
 To use a `candidate_k` above 500, raise `max_candidate_k` in the tenant policy
 as well.
-
-!!! note "Renamed in 0.2.0"
-    `max_concurrent_offloaded_jobs` was called `max_concurrent_cpu_jobs`. The
-    old name is still accepted and emits a `DeprecationWarning`.
 
 ## Control background indexing and retention
 
@@ -307,12 +303,14 @@ that request only, for example to compare methods or to turn on reranking. Its c
 configured value, `True` forces the method on, `False` turns it off.
 
 ```python
-from retrievalloom import RetrievalExecutionConfig
+from retrievalloom import RetrievalRequest, RetrievalExecutionConfig
 
 result = await engine.retrieve(
-    "event loop",
-    scope=scope,
-    config=RetrievalExecutionConfig(fuzzy=False, reranking=True, include_candidates=True),
+    RetrievalRequest(
+        query="event loop",
+        scope=scope,
+        execution=RetrievalExecutionConfig(fuzzy=False, reranking=True, include_candidates=True),
+    )
 )
 ```
 

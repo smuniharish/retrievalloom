@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from retrievalloom.contracts.component import ComponentInfo, make_info
-from retrievalloom.contracts.indexes import GraphRetrieverABC
+from retrievalloom.contracts.indexes import GraphDirection, GraphRetrieverABC
 from retrievalloom.domain.records import Channel
 from retrievalloom.domain.retrieval import (
     MatchDetail,
@@ -32,21 +32,32 @@ class NeighborhoodGraphRetriever(GraphRetrieverABC):
     """Seeds are entities named in the query; results are seeds plus their neighbourhood.
 
     A seed is an entity whose name or alias equals a query n-gram; the neighbourhood is
-    everything within ``depth`` entity hops.
+    everything within ``depth`` entity hops along relationships traversable in
+    ``direction`` (``outgoing`` by default: ``source -> target`` only).
 
     Seeds score ``1.0``; a node at distance ``d`` scores ``1 / (1 + d)``. Each hit records
     its traversal path (object ids) in ``path_refs`` and a ``graph_path`` match detail.
 
     Args:
         depth: Entity hops to expand.
+        direction: Relationship direction to follow; ``both`` opts into undirected
+            traversal.
         max_ngram: Longest query n-gram tried as an entity name.
         seed_limit: Most seed entities.
     """
 
-    def __init__(self, *, depth: int = 1, max_ngram: int = 4, seed_limit: int = 20) -> None:
+    def __init__(
+        self,
+        *,
+        depth: int = 1,
+        direction: GraphDirection = GraphDirection.OUTGOING,
+        max_ngram: int = 4,
+        seed_limit: int = 20,
+    ) -> None:
         if depth < 1 or max_ngram < 1 or seed_limit < 1:
             raise ConfigurationError("depth, max_ngram and seed_limit must be positive")
         self._depth = depth
+        self._direction = GraphDirection(direction)
         self._max_ngram = max_ngram
         self._seed_limit = seed_limit
         self._tokenizer = SimpleTokenizer()
@@ -54,7 +65,12 @@ class NeighborhoodGraphRetriever(GraphRetrieverABC):
             component="graph_retriever",
             implementation="neighborhood",
             version="1",
-            config={"depth": depth, "max_ngram": max_ngram, "seed_limit": seed_limit},
+            config={
+                "depth": depth,
+                "direction": self._direction.value,
+                "max_ngram": max_ngram,
+                "seed_limit": seed_limit,
+            },
         )
 
     @property
@@ -97,6 +113,7 @@ class NeighborhoodGraphRetriever(GraphRetrieverABC):
             [hit.object_ref.object_id for hit in seeds],
             self._depth,
             limit,
+            self._direction,
         )
         ranked: list[tuple[int, str, tuple[str, ...], tuple[MatchDetail, ...]]] = [
             (0, hit.object_ref.object_id, (hit.object_ref.object_id,), hit.matched) for hit in seeds

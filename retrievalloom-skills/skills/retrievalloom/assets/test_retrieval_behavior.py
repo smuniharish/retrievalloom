@@ -24,15 +24,21 @@ import pytest
 import pytest_asyncio
 
 from retrievalloom import (
+    DeleteRequest,
     DocumentInput,
+    EngineConfig,
     Eq,
+    IngestionRequest,
     LifecycleConfig,
+    PurgeRequest,
     RerankingConfig,
     ResultStatus,
     RetrievalConfig,
     RetrievalEngine,
+    RetrievalRequest,
     Scope,
     SourceDescriptor,
+    StatusRequest,
     TextRepresentation,
     create_retrieval_engine,
 )
@@ -56,8 +62,10 @@ DOCUMENTS = {
 def make_engine() -> RetrievalEngine:
     """Replace with your application's factory; keep indexing in the foreground."""
     return create_retrieval_engine(
-        retrieval=RetrievalConfig(reranking=RerankingConfig(enabled=False)),
-        lifecycle=LifecycleConfig(background=False),
+        EngineConfig(
+            retrieval=RetrievalConfig(reranking=RerankingConfig(enabled=False)),
+            lifecycle=LifecycleConfig(background=False),
+        )
     )
 
 
@@ -80,13 +88,13 @@ def document_ids(result: RetrievalResult) -> list[str]:
 @pytest_asyncio.fixture(loop_scope="function")
 async def engine() -> AsyncIterator[RetrievalEngine]:
     async with make_engine() as engine:
-        report = await engine.ingest(documents(), scope=ACME)
+        report = await engine.ingest(IngestionRequest(documents=documents(), scope=ACME))
         assert not report.failed, report.failed
         yield engine
 
 
 async def test_matching_query_returns_complete_cited_evidence(engine: RetrievalEngine) -> None:
-    result = await engine.retrieve("connect to the VPN", scope=ACME)
+    result = await engine.retrieve(RetrievalRequest(query="connect to the VPN", scope=ACME))
     assert result.status is ResultStatus.COMPLETE, [w.code for w in result.warnings]
     assert document_ids(result)[0] == "vpn"
     source = result.evidence[0].sources[0]
@@ -95,30 +103,34 @@ async def test_matching_query_returns_complete_cited_evidence(engine: RetrievalE
 
 
 async def test_tenants_are_isolated(engine: RetrievalEngine) -> None:
-    other = await engine.retrieve("connect to the VPN", scope=GLOBEX)
+    other = await engine.retrieve(RetrievalRequest(query="connect to the VPN", scope=GLOBEX))
     assert other.status is ResultStatus.EMPTY
     assert document_ids(other) == []
 
 
 async def test_filters_restrict_results(engine: RetrievalEngine) -> None:
     finance = await engine.retrieve(
-        "payroll month network", scope=ACME, filters=Eq(field="team", value="finance")
+        RetrievalRequest(
+            query="payroll month network", scope=ACME, filters=Eq(field="team", value="finance")
+        )
     )
     assert document_ids(finance) == ["payroll"]
-    by_id = await engine.retrieve("VPN laptop", scope=ACME, filters=Eq(field="_id", value="laptop"))
+    by_id = await engine.retrieve(
+        RetrievalRequest(query="VPN laptop", scope=ACME, filters=Eq(field="_id", value="laptop"))
+    )
     assert document_ids(by_id) == ["laptop"]
 
 
 async def test_deleted_documents_disappear(engine: RetrievalEngine) -> None:
-    report = await engine.delete(["vpn"], scope=ACME)
+    report = await engine.delete(DeleteRequest(document_ids=["vpn"], scope=ACME))
     assert report.deleted == ("vpn",)
-    result = await engine.retrieve("connect to the VPN", scope=ACME)
+    result = await engine.retrieve(RetrievalRequest(query="connect to the VPN", scope=ACME))
     assert "vpn" not in document_ids(result)
 
 
 async def test_purge_erases_documents(engine: RetrievalEngine) -> None:
-    report = await engine.purge(["payroll", "unknown"], scope=ACME)
+    report = await engine.purge(PurgeRequest(document_ids=["payroll", "unknown"], scope=ACME))
     assert report.purged == ("payroll",)
     assert report.not_found == ("unknown",)
-    status = await engine.status(scope=ACME)
+    status = await engine.status(StatusRequest(scope=ACME))
     assert status.documents_active == len(DOCUMENTS) - 1

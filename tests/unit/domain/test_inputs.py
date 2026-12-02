@@ -121,7 +121,7 @@ def test_representation_metadata_keys_checked() -> None:
 
 def test_chunks_representation_unique_local_ids() -> None:
     ok = ChunksRepresentation(
-        chunks=(ChunkInput(text="a", local_id="1"), ChunkInput(text="b"), ChunkInput(text="c"))
+        chunks=(ChunkInput(text="a", local_id="a"), ChunkInput(text="b"), ChunkInput(text="c"))
     )
     assert len(ok.chunks) == 3
     with pytest.raises(PydanticValidationError, match="unique"):
@@ -130,6 +130,48 @@ def test_chunks_representation_unique_local_ids() -> None:
         )
     with pytest.raises(PydanticValidationError):
         ChunksRepresentation(chunks=())
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        (ChunkInput(text="a", parent_local_id="missing"),),
+        (ChunkInput(text="a", local_id="a", parent_local_id="a"),),
+        (
+            ChunkInput(text="a", local_id="a", parent_local_id="b"),
+            ChunkInput(text="b", local_id="b", parent_local_id="a"),
+        ),
+        (ChunkInput(text="a", local_id="1"), ChunkInput(text="b")),
+    ],
+)
+def test_invalid_chunk_hierarchies_are_rejected(chunks: tuple[ChunkInput, ...]) -> None:
+    with pytest.raises(PydanticValidationError):
+        ChunksRepresentation(chunks=chunks)
+
+
+def test_valid_chunk_hierarchy() -> None:
+    chunks = (
+        ChunkInput(text="leaf", local_id="leaf", parent_local_id="child"),
+        ChunkInput(text="root", local_id="root"),
+        ChunkInput(text="child", local_id="child", parent_local_id="root"),
+    )
+    assert ChunksRepresentation(chunks=chunks).chunks == chunks
+
+
+def test_structure_node_ids_must_not_collide() -> None:
+    root = StructureNodeInput(
+        title="root",
+        children=(StructureNodeInput(title="first", local_id="0.1"), StructureNodeInput(title="b")),
+    )
+    with pytest.raises(PydanticValidationError):
+        StructureRepresentation(root=root)
+
+
+def test_structure_node_cycle_is_rejected() -> None:
+    root = StructureNodeInput(title="root")
+    object.__setattr__(root, "children", (root,))
+    with pytest.raises(PydanticValidationError, match="acyclic"):
+        StructureRepresentation(root=root)
 
 
 def test_graph_representation_needs_content() -> None:
@@ -169,6 +211,17 @@ def test_document_input_aliases_and_discriminator() -> None:
         ).id
         == "doc-2"
     )
+
+
+def test_duplicate_representation_kind_is_rejected() -> None:
+    with pytest.raises(PydanticValidationError, match="kind"):
+        DocumentInput(
+            id="doc",
+            representations=(
+                TextRepresentation(representation_id="a", text="first"),
+                TextRepresentation(representation_id="b", text="second"),
+            ),
+        )
 
 
 @pytest.mark.parametrize(

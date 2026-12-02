@@ -41,6 +41,10 @@ class _Pending:
     hits: list[tuple[str, RetrievalHit]]
     stale: bool
     permitted: list[SourceReference] | None = None
+    historical: bool = False
+
+
+_HISTORICAL_STATES = frozenset({ObjectState.SUPERSEDED, ObjectState.DELETED})
 
 
 def candidate_id(scope: Scope, object_id: str) -> str:
@@ -125,7 +129,14 @@ class CandidateBuilder:
                 )
             if obj.document_uid is not None and obj.version is not None:
                 item = self._document_object(
-                    batch, obj, hits[object_id], documents, visible, filters, allow_stale
+                    batch,
+                    obj,
+                    hits[object_id],
+                    documents,
+                    visible,
+                    filters,
+                    allow_stale=allow_stale,
+                    snapshot_seq=snapshot_seq,
                 )
             else:
                 item = self._graph_object(
@@ -139,9 +150,12 @@ class CandidateBuilder:
             await self._recompute(scope, recompute, documents)
         for item in pending:
             # A superseded object of a still-visible older version is exactly what
-            # ``allow_stale`` admits; any other non-live state is dropped.
+            # ``allow_stale`` admits; an object of a version current at the snapshot stays
+            # readable after a later replacement or deletion; any other non-live state
+            # is dropped.
             superseded_ok = item.stale and item.obj.state == ObjectState.SUPERSEDED
-            if item.obj.state != ObjectState.LIVE and not superseded_ok:
+            historical_ok = item.historical and item.obj.state in _HISTORICAL_STATES
+            if item.obj.state != ObjectState.LIVE and not (superseded_ok or historical_ok):
                 batch.filtered_out += 1
                 continue
             if item.stale:
@@ -157,20 +171,28 @@ class CandidateBuilder:
         documents: Mapping[str, DocumentRecord],
         visible: Mapping[str, Mapping[str, frozenset[int]]],
         filters: FilterExpression | None,
+        *,
         allow_stale: bool,
+        snapshot_seq: int,
     ) -> _Pending | None:
         uid, version = obj.document_uid, obj.version
         assert uid is not None
         assert version is not None
         document = documents.get(uid)
-        if document is None or document.state != DocumentState.ACTIVE:
+        if document is None:
+            batch.filtered_deleted += 1
+            return None
+        # A document changed after the snapshot is judged by what the snapshot saw: the
+        # visibility windows at ``snapshot_seq``, not its current record.
+        historical = document.change_seq > snapshot_seq
+        if not historical and document.state != DocumentState.ACTIVE:
             batch.filtered_deleted += 1
             return None
         kept = [(unit, hit) for unit, hit in object_hits if version in visible[unit].get(uid, ())]
         if not kept:
             batch.hidden_not_visible += 1
             return None
-        stale = version != document.version
+        stale = not historical and version != document.version
         if stale and not allow_stale:
             batch.stale_dropped += 1
             return None
@@ -179,7 +201,7 @@ class CandidateBuilder:
         ):
             batch.filtered_out += 1
             return None
-        return _Pending(obj=obj, hits=kept, stale=stale)
+        return _Pending(obj=obj, hits=kept, stale=stale, historical=historical)
 
     @staticmethod
     def _graph_object(

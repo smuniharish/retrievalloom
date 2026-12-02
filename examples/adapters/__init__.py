@@ -16,7 +16,6 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .evidence import (
         DocumentDiversityConsolidator,
-        NearDuplicateDeduplicator,
         PercentileNormalizer,
         WeightedCombSUMFusion,
     )
@@ -37,7 +36,6 @@ _EXPORTS = {
     "DocumentDiversityConsolidator": "evidence",
     "GlossaryKeywordDictionary": "text",
     "JsonlProvenanceRecorder": "infra",
-    "NearDuplicateDeduplicator": "evidence",
     "Neo4jGraphStore": "neo4j_graph",
     "PercentileNormalizer": "evidence",
     "PgVectorStore": "pgvector",
@@ -57,7 +55,6 @@ __all__ = [
     "DocumentDiversityConsolidator",
     "GlossaryKeywordDictionary",
     "JsonlProvenanceRecorder",
-    "NearDuplicateDeduplicator",
     "Neo4jGraphStore",
     "PercentileNormalizer",
     "PgVectorStore",

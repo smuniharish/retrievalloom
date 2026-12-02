@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-import warnings
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import AliasChoices, Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
+from retrievalloom.contracts.indexes import GraphDirection, NavigationDirection
 from retrievalloom.domain.base import FrozenModel, Identifier
 from retrievalloom.domain.hashing import HASH_PROFILE, SUPPORTED_HASH_PROFILES
 from retrievalloom.domain.records import Channel, IndexMethod, MissingIndexPolicy
@@ -196,16 +196,45 @@ class IndexChannelConfig(FrozenModel):
 
 
 class GraphChannelConfig(MethodConfig):
-    """Graph channel (disabled by default)."""
+    """Graph channel (disabled by default).
+
+    Attributes:
+        depth: Entity hops the default graph retriever expands around seed entities.
+        direction: Relationship direction the default retriever follows. ``outgoing``
+            (default) follows ``source -> target``; ``both`` is an explicit opt-in to
+            undirected traversal.
+    """
 
     enabled: bool = False
     depth: int = Field(default=1, ge=1)
+    direction: GraphDirection = GraphDirection.OUTGOING
 
 
 class StructureChannelConfig(MethodConfig):
-    """Structure channel (disabled by default)."""
+    """Structure channel (disabled by default).
+
+    Attributes:
+        expand: Structural relations added around the best matching nodes, for example
+            ``("parent", "siblings")``. Empty (default) returns matching nodes only.
+            Expanded nodes are context, not matches: they rank below every matched node
+            and name their seed node and relation in their match details.
+        expand_seeds: Number of best matching nodes that are expanded.
+        max_expanded: Upper bound on nodes added by expansion per request.
+    """
 
     enabled: bool = False
+    expand: tuple[NavigationDirection, ...] = ()
+    expand_seeds: int = Field(default=3, ge=1)
+    max_expanded: int = Field(default=10, ge=1)
+
+    @field_validator("expand")
+    @classmethod
+    def _unique_relations(
+        cls, value: tuple[NavigationDirection, ...]
+    ) -> tuple[NavigationDirection, ...]:
+        if len(set(value)) != len(value):
+            raise ValueError("expand relations must be unique")
+        return value
 
 
 class ChannelsConfig(FrozenModel):
@@ -284,32 +313,15 @@ class TenantPolicy(FrozenModel):
 
     Attributes:
         max_concurrent_offloaded_jobs: Offloaded jobs of the tenant running at once;
-            ``None`` uses ``OffloaderConfig.max_concurrent_jobs_per_tenant``. Also
-            accepted under its 0.1 name ``max_concurrent_cpu_jobs`` (deprecated).
+            ``None`` uses ``OffloaderConfig.max_concurrent_jobs_per_tenant``.
     """
 
     max_concurrent_requests: int = Field(default=16, ge=1)
-    max_concurrent_offloaded_jobs: int | None = Field(
-        default=None,
-        ge=1,
-        validation_alias=AliasChoices("max_concurrent_offloaded_jobs", "max_concurrent_cpu_jobs"),
-    )
+    max_concurrent_offloaded_jobs: int | None = Field(default=None, ge=1)
     max_top_k: int = Field(default=100, ge=1)
     max_candidate_k: int = Field(default=500, ge=1)
     max_ingest_batch: int = Field(default=1000, ge=1)
     allowed_channels: tuple[Channel, ...] = (Channel.INDEX, Channel.GRAPH, Channel.STRUCTURE)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _renamed(cls, data: Any) -> Any:
-        if isinstance(data, dict) and "max_concurrent_cpu_jobs" in data:
-            warnings.warn(
-                "TenantPolicy.max_concurrent_cpu_jobs is deprecated; "
-                "use max_concurrent_offloaded_jobs",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-        return data
 
 
 class RetrievalConfig(FrozenModel):

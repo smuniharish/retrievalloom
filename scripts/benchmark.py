@@ -45,8 +45,11 @@ import structlog
 from retrievalloom import (
     Components,
     DocumentInput,
+    EngineConfig,
+    IngestionRequest,
     LifecycleConfig,
     RetrievalEngine,
+    RetrievalRequest,
     Scope,
     SourceDescriptor,
     TextRepresentation,
@@ -155,7 +158,9 @@ def corpus(documents: int, queries: int) -> tuple[list[DocumentInput], list[str]
 async def _ingest(engine: RetrievalEngine, documents: list[DocumentInput], batch: int) -> float:
     started = time.perf_counter()
     for offset in range(0, len(documents), batch):
-        await engine.ingest(documents[offset : offset + batch], scope=SCOPE)
+        await engine.ingest(
+            IngestionRequest(documents=documents[offset : offset + batch], scope=SCOPE)
+        )
     return time.perf_counter() - started
 
 
@@ -167,7 +172,7 @@ async def _sequential(
     empty = 0
     for query in queries:
         started = time.perf_counter()
-        result = await engine.retrieve(query, scope=SCOPE)
+        result = await engine.retrieve(RetrievalRequest(query=query, scope=SCOPE))
         samples.append(time.perf_counter() - started)
         empty += not result.evidence
         for stage, milliseconds in result.timings.items():
@@ -194,7 +199,7 @@ async def _concurrent(
 
     async def worker() -> None:
         for query in pending:
-            await engine.retrieve(query, scope=SCOPE)
+            await engine.retrieve(RetrievalRequest(query=query, scope=SCOPE))
 
     tick = asyncio.create_task(ticker())
     started = time.perf_counter()
@@ -220,9 +225,11 @@ async def run(
     warm = texts[:warmup]
     cache = _SwitchableCache(max_entries=queries * 2)
     engine = create_retrieval_engine(
-        lifecycle=LifecycleConfig(background=False),
+        EngineConfig(
+            lifecycle=LifecycleConfig(background=False),
+            offloader=OffloaderConfig(max_cpu_jobs=max_cpu_jobs),
+        ),
         components=Components(cache=cache),
-        offloader=OffloaderConfig(max_cpu_jobs=max_cpu_jobs),
     )
     async with engine:
         ingest_seconds = await _ingest(engine, inputs, batch)

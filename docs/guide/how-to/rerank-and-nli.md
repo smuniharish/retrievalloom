@@ -40,10 +40,12 @@ the engine wires it automatically from `RerankingConfig`:
 ```python
 from pathlib import Path
 
-from retrievalloom import RerankingConfig, RetrievalConfig, create_retrieval_engine
+from retrievalloom import EngineConfig, RerankingConfig, RetrievalConfig, create_retrieval_engine
 
 engine = create_retrieval_engine(
-    retrieval=RetrievalConfig(reranking=RerankingConfig(model_dir=Path("models/flashrank")))
+    EngineConfig(
+        retrieval=RetrievalConfig(reranking=RerankingConfig(model_dir=Path("models/flashrank")))
+    )
 )
 ```
 
@@ -159,7 +161,7 @@ Candidates beyond `rerank_k` keep their fusion order below the reranked ones.
 ## Check claims with NLI
 
 An NLI model judges each candidate text (premise) against the query and every
-claim passed to `retrieve(..., claims=[...])` (hypotheses). Up to 32 claims are
+claim passed to `RetrievalRequest(..., claims=[...])` (hypotheses). Up to 32 claims are
 allowed per request; raise `EngineLimits.max_claims` to allow more.
 
 Subclass `NLIABC`. `judge(pairs)` returns one `NLIJudgement` per `NLIPair`, in
@@ -170,6 +172,8 @@ import asyncio
 from collections.abc import Sequence
 
 from retrievalloom import (
+    IngestionRequest,
+    RetrievalRequest,
     Components,
     DocumentInput,
     EngineConfig,
@@ -227,22 +231,26 @@ async def main() -> None:
     config = EngineConfig(retrieval=RetrievalConfig(nli=NLIConfig(enabled=True)))
     async with RetrievalEngine(config, Components(nli=NegationNLI())) as engine:
         await engine.ingest(
-            [
-                DocumentInput(
-                    id="a",
-                    representations=[TextRepresentation(text="the cache is enabled by default")],
-                ),
-                DocumentInput(
-                    id="b",
-                    representations=[
-                        TextRepresentation(text="the cache is not enabled by default")
-                    ],
-                ),
-            ],
-            scope=scope,
+            IngestionRequest(
+                documents=[
+                    DocumentInput(
+                        id="a",
+                        representations=[
+                            TextRepresentation(text="the cache is enabled by default")
+                        ],
+                    ),
+                    DocumentInput(
+                        id="b",
+                        representations=[
+                            TextRepresentation(text="the cache is not enabled by default")
+                        ],
+                    ),
+                ],
+                scope=scope,
+            )
         )
         result = await engine.retrieve(
-            "is the cache enabled", scope=scope, claims=["the cache is on"]
+            RetrievalRequest(query="is the cache enabled", scope=scope, claims=["the cache is on"])
         )
         for item in result.evidence:
             summary = item.nli_summary

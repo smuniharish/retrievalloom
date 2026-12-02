@@ -69,26 +69,27 @@ chunking. Produce chunks with the tool you already use and pass a
 `metadata`. These locations are copied into evidence sources.
 
 A document can carry several representations at once, for example chunks and
-a section tree. Give each a distinct `representation_id`. Each channel indexes
-exactly one of them, and this binding is fixed:
+a section tree. Give each a distinct `representation_id`; at most one
+representation of each kind is accepted. Each channel indexes one of them:
 
-- Index channel: the first `chunks` representation, else the first `text`
+- Index channel: the `chunks` representation, else the `text`
   representation (indexed as one chunk).
-- Structure channel: the first `structure` representation.
-- Graph channel: the first `graph` representation. Without one, a configured
+- Structure channel: the `structure` representation.
+- Graph channel: the `graph` representation. Without one, a configured
   `GraphExtractorABC` extracts a graph from the index channel's representation.
 
-Further representations of the same kind are validated, stored with the
-version and change the content hash, but they are not retrievable. The
 [pre-chunked and multi-representation example](../../examples/prechunked-and-multi-representation.md)
-shows this.
+shows the supported combination.
 
 ## Versions
 
 You can send the same document as often as you like: RetrievalLoom stores a
 new version only when its content changes. `ingest` hashes each document's
-representations, its `dataset` and its metadata (except the keys listed in
-`transient_metadata_keys`). The result per document is an `IngestOutcome`:
+representations (including transformation provenance), its `dataset` and its metadata
+(except the keys listed in `transient_metadata_keys`). Documents previously ingested
+with transformation provenance will acquire a new version on their next ingestion,
+because that provenance now participates in the hash. The result per document is an
+`IngestOutcome`:
 
 - `created`: first version.
 - `updated`: the hash changed. A new version is stored and the old version's
@@ -113,10 +114,10 @@ in a version that has since been replaced is dropped
 
 ## Deletion
 
-`delete(document_ids, scope=...)` marks documents deleted and removes their
+`delete(DeleteRequest(document_ids=..., scope=...))` marks documents deleted and removes their
 objects from every index. The `DeleteReport` lists `deleted`,
 `already_deleted` and `not_found` ids. The document stays in the metadata
-store as a tombstone until `purge(document_ids, scope=...)` erases it, or until
+store as a tombstone until `purge(PurgeRequest(document_ids=..., scope=...))` erases it, or until
 maintenance erases it after `LifecycleConfig.purge_after`. See
 [Deletion, erasure and retention](lifecycle.md#deletion-erasure-and-retention).
 

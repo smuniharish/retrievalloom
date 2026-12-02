@@ -10,8 +10,10 @@ from retrievalloom import (
     ChunksRepresentation,
     Components,
     DocumentInput,
+    EngineConfig,
     EngineLimits,
     EngineResources,
+    IngestionConfig,
     LifecycleConfig,
     RetrievalConfig,
     Scope,
@@ -30,11 +32,11 @@ from tests.support import shared_manager
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
 
-    from retrievalloom import IngestionConfig, RetrievalEngine
+    from retrievalloom import RetrievalEngine
     from retrievalloom.contracts.infra import Action
     from retrievalloom.domain.filters import FilterExpression
     from retrievalloom.domain.reports import DeleteReport, IngestReport
-    from retrievalloom.domain.retrieval import RetrievalRequest, RetrievalResult
+    from retrievalloom.domain.retrieval import ResolvedRetrievalRequest, RetrievalResult
 
 ACME = Scope(tenant_id="acme")
 GLOBEX = Scope(tenant_id="globex")
@@ -51,11 +53,13 @@ def build_engine(
 ) -> RetrievalEngine:
     """Deterministic engine on the shared resource manager."""
     return create_retrieval_engine(
-        retrieval=retrieval or RetrievalConfig(),
+        EngineConfig(
+            retrieval=retrieval or RetrievalConfig(),
+            lifecycle=lifecycle or LifecycleConfig(background=False),
+            ingestion=ingestion or IngestionConfig(),
+            limits=limits or EngineLimits(),
+        ),
         components=components,
-        lifecycle=lifecycle or LifecycleConfig(background=False),
-        ingestion=ingestion,
-        limits=limits,
         resources=EngineResources(resource_manager=shared_manager(), **resources),
     )
 
@@ -102,7 +106,7 @@ class RecordingRecorder(ProvenanceRecorderABC):
 
     def __init__(self, error: BaseException | None = None) -> None:
         self.error = error
-        self.retrievals: list[tuple[RetrievalRequest, RetrievalResult]] = []
+        self.retrievals: list[tuple[ResolvedRetrievalRequest, RetrievalResult]] = []
         self.ingestions: list[IngestReport | DeleteReport] = []
 
     @property
@@ -110,7 +114,9 @@ class RecordingRecorder(ProvenanceRecorderABC):
         """Component identity."""
         return self._INFO
 
-    async def record_retrieval(self, request: RetrievalRequest, result: RetrievalResult) -> None:
+    async def record_retrieval(
+        self, request: ResolvedRetrievalRequest, result: RetrievalResult
+    ) -> None:
         """Record or raise."""
         if self.error is not None:
             raise self.error

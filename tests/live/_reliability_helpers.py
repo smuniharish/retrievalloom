@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 
 import sqlalchemy as sa
 
-from retrievalloom import DocumentInput, TextRepresentation
+from retrievalloom import DocumentInput, LifecycleRoundRequest, StatusRequest, TextRepresentation
 
 if TYPE_CHECKING:
     import random
@@ -132,12 +132,12 @@ def unsettled_coverage(status: ScopeStatus) -> dict[str, dict[str, int]]:
 
 async def converge(engine: RetrievalEngine, scope: Scope, *, rounds: int = 20) -> ScopeStatus:
     """Run lifecycle rounds until ``scope``'s coverage is settled; returns the last status."""
-    status = await engine.status(scope=scope)
+    status = await engine.status(StatusRequest(scope=scope))
     for _ in range(rounds):
         if not unsettled_coverage(status):
             return status
-        await engine.run_lifecycle_once(scope)
-        status = await engine.status(scope=scope)
+        await engine.run_lifecycle_once(LifecycleRoundRequest(scope=scope))
+        status = await engine.status(StatusRequest(scope=scope))
     return status
 
 

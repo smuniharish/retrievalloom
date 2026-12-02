@@ -23,8 +23,13 @@ from typing import Any
 
 from retrievalloom import (
     Components,
+    DeleteRequest,
+    EngineConfig,
+    IngestionRequest,
     LifecycleConfig,
+    PurgeRequest,
     RetrievalEngine,
+    RetrievalRequest,
     Scope,
     create_retrieval_engine,
 )
@@ -41,14 +46,16 @@ def engine_for(job: dict[str, Any], *, background: bool) -> RetrievalEngine:
     """Engine of this process on the shared schema (versions and events are kept)."""
     store = PostgresMetadataStore(job["dsn"], schema=job["schema"])
     return create_retrieval_engine(
-        components=Components(metadata_store=store, embedding=HashEmbedding()),
-        lifecycle=LifecycleConfig(
-            background=background,
-            poll_interval=0.2,
-            max_versions=None,
-            purge_after=None,
-            event_retention=None,
+        EngineConfig(
+            lifecycle=LifecycleConfig(
+                background=background,
+                poll_interval=0.2,
+                max_versions=None,
+                purge_after=None,
+                event_retention=None,
+            )
         ),
+        components=Components(metadata_store=store, embedding=HashEmbedding()),
     )
 
 
@@ -108,7 +115,7 @@ async def write(job: dict[str, Any]) -> dict[str, Any]:
                         tag = f"w{index}s{serial}"
                         words = " ".join(rng.choices(WORDS, k=8))
                         batch.append(text_doc(document_id, f"{tag} {words}", writer=tag))
-                    report = await engine.ingest(batch, scope=scope)
+                    report = await engine.ingest(IngestionRequest(documents=batch, scope=scope))
                     tags = {item.id: item.metadata["writer"] for item in batch}
                     for result in report.documents:
                         if result.outcome in ACKED:
@@ -131,7 +138,9 @@ async def write(job: dict[str, Any]) -> dict[str, Any]:
                                 }
                             )
                 elif op == "delete":
-                    deleted = await engine.delete([rng.choice(ids)], scope=scope)
+                    deleted = await engine.delete(
+                        DeleteRequest(document_ids=[rng.choice(ids)], scope=scope)
+                    )
                     deletes["deleted"] += len(deleted.deleted)
                     deletes["already_deleted"] += len(deleted.already_deleted)
                     deletes["not_found"] += len(deleted.not_found)
@@ -139,12 +148,20 @@ async def write(job: dict[str, Any]) -> dict[str, Any]:
                     # Private ids: purge must erase exactly what this worker created.
                     serial += 1
                     private = f"tmp-w{index}-{serial}"
-                    await engine.ingest([text_doc(private, f"temporary {private}")], scope=scope)
-                    report = await engine.purge([private], scope=scope)
+                    await engine.ingest(
+                        IngestionRequest(
+                            documents=[text_doc(private, f"temporary {private}")], scope=scope
+                        )
+                    )
+                    report = await engine.purge(PurgeRequest(document_ids=[private], scope=scope))
                     if private in report.purged:
                         purged.append(private)
                 else:
-                    await engine.retrieve(" ".join(rng.choices(WORDS, k=3)), scope=scope, top_k=10)
+                    await engine.retrieve(
+                        RetrievalRequest(
+                            query=" ".join(rng.choices(WORDS, k=3)), scope=scope, top_k=10
+                        )
+                    )
             except Exception as exc:
                 errors.append(error_entry(op, exc))
                 await asyncio.sleep(0.05)
@@ -172,7 +189,9 @@ async def query(job: dict[str, Any]) -> dict[str, Any]:
             await converge(engine, scope)
             answers[scope_name] = {}
             for text in queries:
-                result = await engine.retrieve(text, scope=scope, top_k=job["top_k"])
+                result = await engine.retrieve(
+                    RetrievalRequest(query=text, scope=scope, top_k=job["top_k"])
+                )
                 answers[scope_name][text] = [
                     f"{source.scope.tenant_id}/{source.document_id}"
                     for item in result.evidence

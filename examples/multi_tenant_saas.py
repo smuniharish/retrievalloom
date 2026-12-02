@@ -32,10 +32,15 @@ from retrievalloom import (
     AccessDeniedError,
     Components,
     DocumentInput,
+    EngineConfig,
+    IngestionRequest,
     LifecycleConfig,
+    RebuildRequest,
     RerankingConfig,
     RetrievalConfig,
+    RetrievalRequest,
     Scope,
+    StatusRequest,
     TenantPolicy,
     TextRepresentation,
     ValidationError,
@@ -64,24 +69,28 @@ async def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         audit = JsonlProvenanceRecorder(Path(tmp) / "audit.jsonl")
         engine = create_retrieval_engine(
-            retrieval=RetrievalConfig(
-                reranking=RerankingConfig(enabled=False),
-                tenant_policies={"globex": TenantPolicy(max_ingest_batch=2, max_top_k=3)},
+            EngineConfig(
+                retrieval=RetrievalConfig(
+                    reranking=RerankingConfig(enabled=False),
+                    tenant_policies={"globex": TenantPolicy(max_ingest_batch=2, max_top_k=3)},
+                ),
+                lifecycle=LifecycleConfig(background=False),
             ),
             components=Components(
                 access_policy=TenantRoleAccessPolicy(),
                 provenance_recorder=audit,
                 tokenizer=StemmingTokenizer(),
             ),
-            lifecycle=LifecycleConfig(background=False),
         )
         async with engine:
             for tenant, collections in data.items():
                 for collection, rows in collections.items():
                     report = await engine.ingest(
-                        documents(rows),
-                        scope=scope(tenant, collection),
-                        principal=f"{tenant}:admin",
+                        IngestionRequest(
+                            documents=documents(rows),
+                            scope=scope(tenant, collection),
+                            principal=f"{tenant}:admin",
+                        )
                     )
                     print(f"{tenant}/{collection}: ingested {len(report.documents)} document(s)")
 
@@ -89,7 +98,11 @@ async def main() -> None:
             handbook = scope("acme", "handbook")
             for role in ("viewer", "editor", "admin"):
                 result = await engine.retrieve(
-                    "holidays expenses salary", scope=handbook, principal=f"acme:{role}:dana"
+                    RetrievalRequest(
+                        query="holidays expenses salary",
+                        scope=handbook,
+                        principal=f"acme:{role}:dana",
+                    )
                 )
                 print(f"  {role:<6} sees {sorted(doc_ids(result.evidence))}")
 
@@ -100,7 +113,12 @@ async def main() -> None:
                 ("globex", "handbook"),
             ):
                 result = await engine.retrieve(
-                    "holiday", scope=scope(tenant, collection), principal=f"{tenant}:admin", top_k=1
+                    RetrievalRequest(
+                        query="holiday",
+                        scope=scope(tenant, collection),
+                        principal=f"{tenant}:admin",
+                        top_k=1,
+                    )
                 )
                 (item,) = result.evidence
                 print(f"  {tenant}/{collection}: {(item.display_text or '')[:60]}...")
@@ -109,21 +127,30 @@ async def main() -> None:
             attempts = [
                 (
                     "globex admin reads acme",
-                    engine.retrieve("holiday", scope=handbook, principal="globex:admin"),
+                    engine.retrieve(
+                        RetrievalRequest(query="holiday", scope=handbook, principal="globex:admin")
+                    ),
                 ),
                 (
                     "acme viewer ingests",
                     engine.ingest(
-                        documents(data["acme"]["handbook"][:1]),
-                        scope=handbook,
-                        principal="acme:viewer",
+                        IngestionRequest(
+                            documents=documents(data["acme"]["handbook"][:1]),
+                            scope=handbook,
+                            principal="acme:viewer",
+                        )
                     ),
                 ),
                 (
                     "acme editor rebuilds",
-                    engine.rebuild(scope=handbook, channel="index", principal="acme:editor"),
+                    engine.rebuild(
+                        RebuildRequest(scope=handbook, channel="index", principal="acme:editor")
+                    ),
                 ),
-                ("anonymous retrieval", engine.retrieve("holiday", scope=handbook)),
+                (
+                    "anonymous retrieval",
+                    engine.retrieve(RetrievalRequest(query="holiday", scope=handbook)),
+                ),
             ]
             for label, call in attempts:
                 try:
@@ -138,12 +165,20 @@ async def main() -> None:
                 (
                     "ingest 3 documents",
                     engine.ingest(
-                        documents(data["acme"]["handbook"]), scope=globex, principal="globex:admin"
+                        IngestionRequest(
+                            documents=documents(data["acme"]["handbook"]),
+                            scope=globex,
+                            principal="globex:admin",
+                        )
                     ),
                 ),
                 (
                     "retrieve top_k=5",
-                    engine.retrieve("holiday", scope=globex, principal="globex:admin", top_k=5),
+                    engine.retrieve(
+                        RetrievalRequest(
+                            query="holiday", scope=globex, principal="globex:admin", top_k=5
+                        )
+                    ),
                 ),
             ]
             for label, call in quota_checks:
@@ -153,7 +188,7 @@ async def main() -> None:
                 except ValidationError as exc:
                     print(f"  {label}: rejected {exc.details}")
 
-            status = await engine.status(scope=handbook, principal="acme:viewer")
+            status = await engine.status(StatusRequest(scope=handbook, principal="acme:viewer"))
             print(f"\nacme/handbook status (viewer may read it): active={status.documents_active}")
 
         records = [json.loads(line) for line in audit.path.read_text(encoding="utf-8").splitlines()]

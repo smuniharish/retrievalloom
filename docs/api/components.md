@@ -58,7 +58,7 @@ the others you construct and pass in `Components`.
 
 ::: retrievalloom.evidence.rerank.FlashRankReranker
 
-::: retrievalloom.evidence.dedup.IdentityAndHashDeduplicator
+::: retrievalloom.evidence.dedup.IdentityDeduplicator
 
 ::: retrievalloom.evidence.consolidation.HierarchicalConsolidator
 

@@ -1,4 +1,4 @@
-"""Identity and exact content-hash deduplication (never across scopes, nothing dropped)."""
+"""Deduplication by scoped object identity."""
 
 from __future__ import annotations
 
@@ -62,52 +62,28 @@ def merge_candidates(representative: Candidate, others: Sequence[Candidate]) -> 
     )
 
 
-class IdentityAndHashDeduplicator(DeduplicatorABC):
-    """Stage 1 merges candidates of the same object; stage 2 merges equal content hashes.
+class IdentityDeduplicator(DeduplicatorABC):
+    """Merge repeated references to the same scoped object, retaining sources and hits."""
 
-    Both stages work within one scope only. The first candidate of a group (input order is
-    best-first) is the representative; the union of sources and hits is kept.
-
-    Args:
-        content_hash: Enable stage 2 (default ``True``).
-    """
-
-    def __init__(self, *, content_hash: bool = True) -> None:
-        self._content_hash = content_hash
-        self._info = make_info(
-            component="deduplicator",
-            implementation="identity_and_hash",
-            version="1",
-            config={"content_hash": content_hash},
-        )
+    _INFO = make_info(component="deduplicator", implementation="identity", version="1")
 
     @property
     def info(self) -> ComponentInfo:
         """Component identity."""
-        return self._info
+        return self._INFO
 
     async def deduplicate(self, candidates: Sequence[Candidate]) -> DedupResult:
         """Merge duplicates, preserving the representative order."""
-        stage_keys: list[Callable[[Candidate], Hashable]] = [
-            lambda candidate: (candidate.scope.key, candidate.object_id)
-        ]
-        if self._content_hash:
-            stage_keys.append(lambda candidate: (candidate.scope.key, candidate.content_hash))
-        current = list(candidates)
+        groups: dict[tuple[str, str], list[Candidate]] = {}
+        for candidate in candidates:
+            groups.setdefault((candidate.scope.key, candidate.object_id), []).append(candidate)
+        current: list[Candidate] = []
         absorbed: dict[str, list[str]] = {}
-        for stage_key in stage_keys:
-            groups: dict[Hashable, list[Candidate]] = {}
-            for candidate in current:
-                groups.setdefault(stage_key(candidate), []).append(candidate)
-            current = []
-            for group in groups.values():
-                head, rest = group[0], group[1:]
-                current.append(merge_candidates(head, rest))
-                for other in rest:
-                    if other.candidate_id == head.candidate_id:
-                        continue
-                    absorbed.setdefault(head.candidate_id, []).extend(
-                        [other.candidate_id, *absorbed.pop(other.candidate_id, [])]
-                    )
+        for group in groups.values():
+            head, rest = group[0], group[1:]
+            current.append(merge_candidates(head, rest))
+            for other in rest:
+                if other.candidate_id != head.candidate_id:
+                    absorbed.setdefault(head.candidate_id, []).append(other.candidate_id)
         merged = {key: tuple(unique(values)) for key, values in absorbed.items()}
         return DedupResult(kept=tuple(current), merged=merged)

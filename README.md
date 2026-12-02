@@ -99,6 +99,8 @@ Index three documents in memory and search them. No model or server is needed:
 import asyncio
 
 from retrievalloom import (
+    IngestionRequest,
+    RetrievalRequest,
     DocumentInput,
     RetrievalEngine,
     Scope,
@@ -124,10 +126,12 @@ async def main() -> None:
         for key, text in TEXTS.items()
     ]
     async with RetrievalEngine() as engine:
-        report = await engine.ingest(documents, scope=scope)
+        report = await engine.ingest(IngestionRequest(documents=documents, scope=scope))
         print("ingested:", [item.outcome.value for item in report.documents])
 
-        result = await engine.retrieve("event loop coroutines", scope=scope, top_k=3)
+        result = await engine.retrieve(
+            RetrievalRequest(query="event loop coroutines", scope=scope, top_k=3)
+        )
         print("status:", result.status.value)
         for item in result.evidence:
             source = item.sources[0]

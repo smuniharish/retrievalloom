@@ -59,6 +59,7 @@ class Snapshot:
     coverage: CoverageSummary = field(default_factory=CoverageSummary)
     warnings: list[RetrievalWarning] = field(default_factory=list)
     acquired: list[str] = field(default_factory=list)
+    pin: int | None = None
 
     def model(self) -> RetrievalSnapshot:
         """Public form of the snapshot."""
@@ -156,12 +157,19 @@ class SnapshotReader:
         """Capture the snapshot of ``plan`` and acquire its generations.
 
         The caller must :meth:`release` the snapshot. Nothing stays acquired when this
-        method raises.
+        method raises. The snapshot is pinned before its commit sequence is read, so
+        objects a concurrent commit hides stay in shared indexes until it is released.
 
         Raises:
             CoverageError: A method has no index and the policy is ``fail``.
         """
-        seq, reads = await self._read(scope, plan)
+        pin = self._readers.open_pin(scope.key)
+        try:
+            seq, reads = await self._read(scope, plan)
+        except BaseException:
+            self._readers.close_pin(pin)
+            raise
+        self._readers.set_pin_seq(pin, seq)
         generations: dict[str, IndexGeneration | None] = {
             method.name: reads.generations[method.unit.key(scope)] for method in plan.methods
         }
@@ -174,6 +182,7 @@ class SnapshotReader:
                 counts={key: dict(value) for key, value in counts.items()},
                 fraction_ready={key: _fraction(value, active) for key, value in counts.items()},
             ),
+            pin=pin,
         )
         if active == 0:
             return snapshot
@@ -313,9 +322,12 @@ class SnapshotReader:
         return leased
 
     def release(self, snapshot: Snapshot) -> None:
-        """Release every generation the snapshot acquired (idempotent)."""
+        """Release every generation the snapshot acquired, and its pin (idempotent)."""
         while snapshot.acquired:
             self._readers.release(snapshot.acquired.pop())
+        if snapshot.pin is not None:
+            self._readers.close_pin(snapshot.pin)
+            snapshot.pin = None
 
 
 def _fraction(states: Mapping[str, int], active: int) -> float:

@@ -45,8 +45,10 @@ your own backend.
 aggregates in an embedded [LadybugDB](https://pypi.org/project/ladybug/)
 database.
 
-- `LadybugGraphStore(path=None, *, buffer_pool_size=0)`. `path=None` keeps the
-  graph in memory (not durable). The engine's default uses
+- `LadybugGraphStore(path=None, *, buffer_pool_size=None)`. `path=None` keeps the
+  graph in memory (not durable). `buffer_pool_size=None` uses LadybugDB's default;
+  explicit sizes must be positive (LadybugDB 0.23 requires at least 4096 bytes).
+  The engine's default uses
   `data_dir/graph/graph.lbug` when `data_dir` is set.
 - Entities and relationships are both nodes; a relationship links to its
   endpoints, so one entity hop is two edge hops.
@@ -68,6 +70,24 @@ scores `1 / (1 + d)`. `GraphChannelConfig.depth` (1 to 4) sets its depth. The
 default normalizer, `IdentityGraphNormalizer`, merges entities of one type with
 the same folded key or name.
 
+Traversal follows relationship direction. `GraphChannelConfig.direction`
+selects it:
+
+| `direction` | Walks |
+|---|---|
+| `GraphDirection.OUTGOING` (default) | From a relationship's source to its target |
+| `GraphDirection.INCOMING` | From a relationship's target to its source |
+| `GraphDirection.BOTH` | Either way; an explicit opt-in to undirected traversal |
+
+A relationship declared with `directed=False` is walkable from either
+endpoint whatever the setting.
+
+When several documents describe one entity or relationship, every property
+value is kept as an observation with its source document and version. Values
+on which all sources agree form the aggregate's properties; a key whose
+observations differ is reported as a conflict and no single value is chosen.
+Each relationship is written only after both endpoint entities exist.
+
 Graph input comes from `GraphRepresentation` documents or from a
 `GraphExtractorABC` you supply. No extractor is installed by default.
 
@@ -85,6 +105,26 @@ SQLite FTS5 index.
   (`WorkloadKind.STRUCTURE_INDEX`).
 
 Input comes from `StructureRepresentation` documents.
+
+Structure expansion adds the surrounding sections of the best matches as
+context. It is off by default:
+
+```python
+StructureChannelConfig(
+    enabled=True,
+    expand=("parent", "children", "siblings"),  # also "path"
+    expand_seeds=3,  # expand the 3 best matches
+    max_expanded=10,  # add at most 10 nodes
+)
+```
+
+Expanded nodes rank and score below every direct match, so they never
+outrank one. Each carries a `structure_expansion` match detail naming the
+relation and the `seed_object_id` it was reached from. Expansion is navigation
+only, not a claim that the node matches the query. Filters and scope apply to
+expanded nodes too, and an expansion survives only while its seed does. If
+navigation fails, the direct matches are kept and the result carries a
+`stage_failed_degraded` warning.
 
 ## Filters
 

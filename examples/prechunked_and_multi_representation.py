@@ -26,8 +26,11 @@ from retrievalloom import (
     ChunkInput,
     ChunksRepresentation,
     DocumentInput,
+    EngineConfig,
+    IngestionRequest,
     LifecycleConfig,
     RetrievalConfig,
+    RetrievalRequest,
     Scope,
     StructureChannelConfig,
     StructureNodeInput,
@@ -84,12 +87,12 @@ async def main() -> None:
         channels=ChannelsConfig(structure=StructureChannelConfig(enabled=True))
     )
     engine = create_retrieval_engine(
-        retrieval=retrieval, lifecycle=LifecycleConfig(background=False)
+        EngineConfig(retrieval=retrieval, lifecycle=LifecycleConfig(background=False))
     )
     async with engine:
-        await engine.ingest([manual], scope=scope)
+        await engine.ingest(IngestionRequest(documents=[manual], scope=scope))
         for query in ("replace coolant filter", "warranty"):
-            result = await engine.retrieve(query, scope=scope, top_k=3)
+            result = await engine.retrieve(RetrievalRequest(query=query, scope=scope, top_k=3))
             print(f"query: {query!r}")
             for rank, item in enumerate(result.evidence, start=1):
                 relations = sorted({relation.type.value for relation in item.relations})

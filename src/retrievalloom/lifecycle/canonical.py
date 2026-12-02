@@ -102,8 +102,8 @@ def check_limits(document: DocumentInput, config: IngestionConfig) -> None:
 
 
 def representation_payload(representation: Representation, profile: str) -> dict[str, Any]:
-    """Canonical payload of a representation (producer identity excluded)."""
-    raw = representation.model_dump(mode="json", exclude={"transformation"}, exclude_none=True)
+    """Canonical payload of a representation, including its transformation provenance."""
+    raw = representation.model_dump(mode="json", exclude_none=True)
     return normalize_payload(raw, profile)
 
 

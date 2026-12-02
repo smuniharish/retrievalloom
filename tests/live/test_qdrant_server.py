@@ -12,9 +12,14 @@ from retrievalloom import (
     ChunksRepresentation,
     Components,
     DocumentInput,
+    IngestionRequest,
+    RebuildRequest,
     RetrievalConfig,
     RetrievalExecutionConfig,
+    RetrievalRequest,
     Scope,
+    StatusRequest,
+    TaskWaitRequest,
     TextRepresentation,
 )
 from retrievalloom.config import (
@@ -74,7 +79,7 @@ def document_ids(result: RetrievalResult) -> list[str]:
 
 async def active_generations(engine: RetrievalEngine, scope: Scope) -> set[str]:
     """Ids of the active generations of `scope`."""
-    status = await engine.status(scope=scope)
+    status = await engine.status(StatusRequest(scope=scope))
     return {
         item.generation_id for item in status.generations if item.state is GenerationState.ACTIVE
     }
@@ -136,21 +141,28 @@ async def test_engines_share_pointers_and_generations(
     scope = Scope(tenant_id="acme")
     db = tmp_path / "meta.db"
     async with dense_engine(db, server) as writer, dense_engine(db, server) as reader:
-        report = await writer.ingest(documents(CORPUS), scope=scope)
+        report = await writer.ingest(IngestionRequest(documents=documents(CORPUS), scope=scope))
         assert all(item.outcome.value == "created" for item in report.documents)
         assert not report.warnings
-        result = await reader.retrieve("asyncio event loops", scope=scope, config=DENSE)
+        result = await reader.retrieve(
+            RetrievalRequest(query="asyncio event loops", scope=scope, execution=DENSE)
+        )
         assert result.status is ResultStatus.COMPLETE
         assert document_ids(result)[0] == "loops"
 
-        status_writer = await writer.status(scope=scope)
-        status_reader = await reader.status(scope=scope)
+        status_writer = await writer.status(StatusRequest(scope=scope))
+        status_reader = await reader.status(StatusRequest(scope=scope))
         assert status_writer.generations == status_reader.generations
 
         await reader.ingest(
-            documents({"tenancy": "Tenant isolation keeps every scope apart."}), scope=scope
+            IngestionRequest(
+                documents=documents({"tenancy": "Tenant isolation keeps every scope apart."}),
+                scope=scope,
+            )
         )
-        result = await writer.retrieve("tenant isolation scope", scope=scope, config=DENSE)
+        result = await writer.retrieve(
+            RetrievalRequest(query="tenant isolation scope", scope=scope, execution=DENSE)
+        )
         assert document_ids(result)[0] == "tenancy"
 
 
@@ -162,28 +174,35 @@ async def test_reader_lease_of_another_engine_holds_back_retirement(
     db = tmp_path / "meta.db"
     fast = LifecycleConfig(poll_interval=0.2)
     async with dense_engine(db, server, lifecycle=fast) as owner:
-        await owner.ingest(documents(CORPUS), scope=scope)
+        await owner.ingest(IngestionRequest(documents=documents(CORPUS), scope=scope))
         (old,) = await active_generations(owner, scope)
         async with dense_engine(
             db, server, lifecycle=LifecycleConfig(background=False)
         ) as other:  # never retires anything itself
-            result = await other.retrieve("dense vectors", scope=scope, config=DENSE)
+            result = await other.retrieve(
+                RetrievalRequest(query="dense vectors", scope=scope, execution=DENSE)
+            )
             assert document_ids(result)[0] == "vectors"  # holds a lease on `old`
-            ref = await owner.rebuild(scope=scope, channel="index", method="dense")
-            assert (await owner.wait_for(ref, timeout=60)).state is TaskState.SUCCEEDED
+            ref = await owner.rebuild(RebuildRequest(scope=scope, channel="index", method="dense"))
+            assert (
+                await owner.wait_for(TaskWaitRequest(task=ref, timeout=60))
+            ).state is TaskState.SUCCEEDED
             await asyncio.sleep(1)  # several maintenance rounds
             states = {
-                g.generation_id: g.state for g in (await owner.status(scope=scope)).generations
+                g.generation_id: g.state
+                for g in (await owner.status(StatusRequest(scope=scope))).generations
             }
             assert states[old] is GenerationState.RETIRING
         async with asyncio.timeout(30):  # `other` closed and released its lease
             while True:
-                status = await owner.status(scope=scope)
+                status = await owner.status(StatusRequest(scope=scope))
                 states = {g.generation_id: g.state for g in status.generations}
                 if states.get(old, GenerationState.RETIRED) is GenerationState.RETIRED:
                     break
                 await asyncio.sleep(0.2)
-        result = await owner.retrieve("dense vectors", scope=scope, config=DENSE)
+        result = await owner.retrieve(
+            RetrievalRequest(query="dense vectors", scope=scope, execution=DENSE)
+        )
         assert document_ids(result)[0] == "vectors"
 
 
@@ -193,20 +212,28 @@ async def test_rebuild_switches_generation_under_concurrent_retrieval(
     """Retrievals running while a rebuild publishes and retires generations never fail."""
     scope = Scope(tenant_id="acme")
     async with dense_engine(tmp_path / "meta.db", server) as engine:
-        await engine.ingest(documents(CORPUS), scope=scope)
+        await engine.ingest(IngestionRequest(documents=documents(CORPUS), scope=scope))
         before = await active_generations(engine, scope)
         stop = asyncio.Event()
         outcomes: list[RetrievalResult] = []
 
         async def reader() -> None:
             while not stop.is_set():
-                outcomes.append(await engine.retrieve("dense vectors", scope=scope, config=DENSE))
+                outcomes.append(
+                    await engine.retrieve(
+                        RetrievalRequest(query="dense vectors", scope=scope, execution=DENSE)
+                    )
+                )
 
         readers = [asyncio.create_task(reader()) for _ in range(4)]
         try:
             for _ in range(3):
-                ref = await engine.rebuild(scope=scope, channel="index", method="dense")
-                assert (await engine.wait_for(ref, timeout=60)).state is TaskState.SUCCEEDED
+                ref = await engine.rebuild(
+                    RebuildRequest(scope=scope, channel="index", method="dense")
+                )
+                assert (
+                    await engine.wait_for(TaskWaitRequest(task=ref, timeout=60))
+                ).state is TaskState.SUCCEEDED
         finally:
             stop.set()
             await asyncio.gather(*readers)
@@ -226,13 +253,15 @@ async def test_restart_reconciles_from_durable_state(
     scope = Scope(tenant_id="acme")
     db = tmp_path / "meta.db"
     async with dense_engine(db, server) as engine:
-        await engine.ingest(documents(CORPUS), scope=scope)
-        generations = (await engine.status(scope=scope)).generations
+        await engine.ingest(IngestionRequest(documents=documents(CORPUS), scope=scope))
+        generations = (await engine.status(StatusRequest(scope=scope))).generations
     embedding = HashEmbedding()
     async with dense_engine(db, server, embedding) as restarted:
-        assert (await restarted.status(scope=scope)).generations == generations
+        assert (await restarted.status(StatusRequest(scope=scope))).generations == generations
         calls = embedding.calls
-        result = await restarted.retrieve("BM25 sparse term statistics", scope=scope, config=DENSE)
+        result = await restarted.retrieve(
+            RetrievalRequest(query="BM25 sparse term statistics", scope=scope, execution=DENSE)
+        )
         assert document_ids(result)[0] == "bm25"
         assert embedding.calls == calls + 1  # only the query was embedded, nothing re-indexed
 
@@ -242,20 +271,26 @@ async def test_tenants_never_see_each_other(tmp_path: Path, server: dict[str, An
     alpha, beta = Scope(tenant_id="alpha"), Scope(tenant_id="beta")
     async with dense_engine(tmp_path / "meta.db", server) as engine:
         await engine.ingest(
-            [
-                DocumentInput(
-                    _id="shared",
-                    representations=(
-                        ChunksRepresentation(chunks=(ChunkInput(text="alpha secret roadmap"),)),
-                    ),
-                )
-            ],
-            scope=alpha,
+            IngestionRequest(
+                documents=[
+                    DocumentInput(
+                        _id="shared",
+                        representations=(
+                            ChunksRepresentation(chunks=(ChunkInput(text="alpha secret roadmap"),)),
+                        ),
+                    )
+                ],
+                scope=alpha,
+            )
         )
-        await engine.ingest(documents({"shared": "beta public changelog"}), scope=beta)
+        await engine.ingest(
+            IngestionRequest(documents=documents({"shared": "beta public changelog"}), scope=beta)
+        )
         for scope, own, foreign in ((alpha, "alpha", "beta"), (beta, "beta", "alpha")):
             for query in ("alpha secret roadmap", "beta public changelog"):
-                result = await engine.retrieve(query, scope=scope, config=DENSE, top_k=10)
+                result = await engine.retrieve(
+                    RetrievalRequest(query=query, scope=scope, execution=DENSE, top_k=10)
+                )
                 assert result.evidence
                 for item in result.evidence:
                     assert item.scope == scope

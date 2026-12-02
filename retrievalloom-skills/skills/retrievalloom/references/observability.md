@@ -29,7 +29,7 @@ logging.getLogger("retrievalloom").setLevel(logging.INFO)
 
 ```python
 report = await engine.health()  # healthy, degraded, or unhealthy, per component
-status = await engine.status(scope=scope)
+status = await engine.status(StatusRequest(scope=scope))
 status.coverage  # documents per method and coverage state
 status.tasks  # backfill and rebuild tasks by state
 ```
@@ -54,7 +54,7 @@ and deletions into the active agxai run:
 ```python
 from agxai import XAIRuntime
 
-from retrievalloom import EngineResources, create_retrieval_engine
+from retrievalloom import RetrievalRequest, EngineResources, create_retrieval_engine
 
 runtime = XAIRuntime(application_id="support-bot", tenant_id="acme")
 engine = create_retrieval_engine(resources=EngineResources(xai_runtime=runtime))
@@ -62,7 +62,7 @@ engine = create_retrieval_engine(resources=EngineResources(xai_runtime=runtime))
 async with engine:
     run = await runtime.start_run()
     with runtime.activate_run(run):
-        result = await engine.retrieve("reset password", scope=scope)
+        result = await engine.retrieve(RetrievalRequest(query="reset password", scope=scope))
     await runtime.finish_run(run)
 await runtime.close()
 ```

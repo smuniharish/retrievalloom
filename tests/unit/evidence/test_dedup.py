@@ -1,10 +1,11 @@
-"""Identity and content-hash deduplication (P1: nothing dropped, never across scopes)."""
+"""Scoped object-identity deduplication."""
 
 from __future__ import annotations
 
 from retrievalloom.domain.hashing import stable_id
-from retrievalloom.domain.retrieval import CandidateFlags, NLILabel
-from retrievalloom.evidence.dedup import IdentityAndHashDeduplicator, merge_candidates, unique
+from retrievalloom.domain.records import Channel
+from retrievalloom.domain.retrieval import CandidateFlags, MethodRef, NLILabel
+from retrievalloom.evidence.dedup import IdentityDeduplicator, merge_candidates, unique
 from tests.unit.evidence.helpers import OTHER_SCOPE, candidate, hit, judgement, source
 
 
@@ -30,7 +31,7 @@ async def test_identity_stage_merges_hits_and_judgements() -> None:
             "nli": (judgement(NLILabel.ENTAILMENT), judgement(NLILabel.NEUTRAL, "h2")),
         }
     )
-    result = await IdentityAndHashDeduplicator().deduplicate([first, second])
+    result = await IdentityDeduplicator().deduplicate([first, second])
     (kept,) = result.kept
     assert kept.candidate_id == first.candidate_id
     assert kept.merged_object_ids == ()
@@ -40,49 +41,51 @@ async def test_identity_stage_merges_hits_and_judgements() -> None:
     assert result.merged == {first.candidate_id: (second.candidate_id,)}
 
 
-async def test_content_hash_stage_is_transitive_and_keeps_provenance() -> None:
-    head = candidate("x", content="shared", text=None, flags=CandidateFlags(stale_version=True))
-    y1 = candidate("y", content="shared", text="the text", document="d2")
-    y2 = y1.model_copy(
-        update={"candidate_id": stable_id("cand", "y2"), "hits": (hit("y", method="dense"),)}
+async def test_equal_content_keeps_documents_versions_and_spans_distinct() -> None:
+    first = candidate("a", content="same", document="doc", version=1, span=(0, 4))
+    other_document = candidate("b", content="same", document="other", span=(0, 4))
+    other_version = candidate("c", content="same", document="doc", version=2, span=(0, 4))
+    other_span = candidate("d", content="same", document="doc", version=1, span=(5, 9))
+    result = await IdentityDeduplicator().deduplicate(
+        [first, other_document, other_version, other_span]
     )
-    z = candidate("z", content="shared", document="d3", flags=CandidateFlags(partial_coverage=True))
-    other = candidate("other")
-    result = await IdentityAndHashDeduplicator().deduplicate([head, y1, other, y2, z])
-    assert [c.candidate_id for c in result.kept] == [head.candidate_id, other.candidate_id]
-    kept = result.kept[0]
-    assert kept.object_id == head.object_id
-    assert kept.merged_object_ids == tuple(sorted([y1.object_id, z.object_id]))
-    assert kept.sources == (*head.sources, *y1.sources, *z.sources)
-    assert kept.hits == (*head.hits, *y1.hits, *y2.hits, *z.hits)
-    assert kept.flags == CandidateFlags(stale_version=True, partial_coverage=True)
-    assert kept.text == "the text"
-    assert result.merged == {
-        head.candidate_id: (y1.candidate_id, y2.candidate_id, z.candidate_id),
-    }
-
-
-async def test_content_hash_stage_can_be_disabled() -> None:
-    a = candidate("a", content="same")
-    b = candidate("b", content="same")
-    enabled = IdentityAndHashDeduplicator()
-    disabled = IdentityAndHashDeduplicator(content_hash=False)
-    assert len((await enabled.deduplicate([a, b])).kept) == 1
-    result = await disabled.deduplicate([a, b])
-    assert result.kept == (a, b)
+    assert result.kept == (first, other_document, other_version, other_span)
     assert result.merged == {}
-    assert enabled.info.fingerprint.digest != disabled.info.fingerprint.digest
+
+
+async def test_same_object_merges_channel_hits_and_all_source_spans() -> None:
+    first = candidate("a", span=(0, 4), flags=CandidateFlags(stale_version=True))
+    second = first.model_copy(
+        update={
+            "candidate_id": stable_id("cand", "graph"),
+            "sources": (source("a", span=(5, 9)),),
+            "hits": (
+                hit("a").model_copy(
+                    update={"method": MethodRef(channel=Channel.GRAPH, method="graph")}
+                ),
+            ),
+            "flags": CandidateFlags(partial_coverage=True),
+        }
+    )
+    result = await IdentityDeduplicator().deduplicate([first, second])
+    assert len(result.kept) == 1
+    kept = result.kept[0]
+    assert kept.sources == (*first.sources, *second.sources)
+    assert kept.hits == (*first.hits, *second.hits)
+    assert kept.channels == {Channel.INDEX, Channel.GRAPH}
+    assert kept.flags == CandidateFlags(stale_version=True, partial_coverage=True)
+    assert result.merged == {first.candidate_id: (second.candidate_id,)}
 
 
 async def test_never_merges_across_scopes() -> None:
     mine = candidate("a", content="same")
     theirs = candidate("a", content="same", scope=OTHER_SCOPE)
-    result = await IdentityAndHashDeduplicator().deduplicate([mine, theirs])
+    result = await IdentityDeduplicator().deduplicate([mine, theirs])
     assert result.kept == (mine, theirs)
 
 
 async def test_repeated_candidate_is_not_reported_as_absorbed() -> None:
     a = candidate("a")
-    result = await IdentityAndHashDeduplicator().deduplicate([a, a])
+    result = await IdentityDeduplicator().deduplicate([a, a])
     assert result.kept == (a,)
     assert result.merged == {}

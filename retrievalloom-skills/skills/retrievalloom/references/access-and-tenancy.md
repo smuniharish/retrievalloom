@@ -24,7 +24,7 @@ never degraded to a warning; treat it as a bug.
 ## Filter by metadata
 
 ```python
-from retrievalloom import And, Eq, Exists, In, Not, Range
+from retrievalloom import RetrievalRequest, And, Eq, Exists, In, Not, Range
 
 filters = And(
     clauses=(
@@ -34,7 +34,7 @@ filters = And(
         Not(clause=Exists(field="archived")),
     )
 )
-result = await engine.retrieve("vpn setup", scope=scope, filters=filters)
+result = await engine.retrieve(RetrievalRequest(query="vpn setup", scope=scope, filters=filters))
 ```
 
 | Expression | Matches when |
@@ -62,10 +62,12 @@ control. To enforce rules, pass an `AccessPolicyABC` and a `principal` on
 every call:
 
 ```python
-from retrievalloom import Components, create_retrieval_engine
+from retrievalloom import RetrievalRequest, Components, create_retrieval_engine
 
 engine = create_retrieval_engine(components=Components(access_policy=TeamPolicy()))
-result = await engine.retrieve("setup guide", scope=scope, principal=user.id)
+result = await engine.retrieve(
+    RetrievalRequest(query="setup guide", scope=scope, principal=user.id)
+)
 ```
 
 - `authorize(principal, scope, action)` runs before `ingest`, `delete`,

@@ -12,11 +12,13 @@ import pytest
 from retrievalloom import (
     Components,
     DocumentInput,
+    IngestionRequest,
     LifecycleConfig,
     LifecycleError,
     OperationTimeoutError,
     RetrievalConfig,
     RetrievalExecutionConfig,
+    RetrievalRequest,
     Scope,
     TextRepresentation,
 )
@@ -116,10 +118,13 @@ async def test_event_loop_stays_responsive_under_load(tmp_path: object) -> None:
         Components(embedding=BlockingEmbedding(0.02)), retrieval=retrieval
     ) as engine:
         async with LagProbe() as probe:
-            report = await engine.ingest(DOCUMENTS, scope=scope)
+            report = await engine.ingest(IngestionRequest(documents=DOCUMENTS, scope=scope))
             assert not report.warnings
             results = await asyncio.gather(
-                *(engine.retrieve(f"topic {i % 7} item {i}", scope=scope) for i in range(120))
+                *(
+                    engine.retrieve(RetrievalRequest(query=f"topic {i % 7} item {i}", scope=scope))
+                    for i in range(120)
+                )
             )
         assert all(result.status is ResultStatus.COMPLETE for result in results)
         assert all(result.evidence for result in results)
@@ -137,15 +142,19 @@ async def test_tenant_backpressure_isolates_noisy_tenant() -> None:
     async with running_engine(
         Components(embedding=BlockingEmbedding(0.3)), retrieval=retrieval
     ) as engine:
-        await engine.ingest(DOCUMENTS[:20], scope=noisy)
-        await engine.ingest(DOCUMENTS[:20], scope=quiet)
+        await engine.ingest(IngestionRequest(documents=DOCUMENTS[:20], scope=noisy))
+        await engine.ingest(IngestionRequest(documents=DOCUMENTS[:20], scope=quiet))
         flood = [
-            asyncio.create_task(engine.retrieve(f"topic {i}", scope=noisy, config=dense))
+            asyncio.create_task(
+                engine.retrieve(RetrievalRequest(query=f"topic {i}", scope=noisy, execution=dense))
+            )
             for i in range(12)
         ]
         await asyncio.sleep(0.05)
         started = time.perf_counter()
-        quiet_result = await engine.retrieve("topic 3", scope=quiet, config=dense)
+        quiet_result = await engine.retrieve(
+            RetrievalRequest(query="topic 3", scope=quiet, execution=dense)
+        )
         quiet_latency = time.perf_counter() - started
         outcomes = await asyncio.gather(*flood, return_exceptions=True)
 
@@ -168,13 +177,14 @@ async def test_graceful_shutdown_drains_in_flight_work() -> None:
         retrieval=retrieval,
         lifecycle=LifecycleConfig(background=True, poll_interval=0.05, shutdown_timeout=10),
     ) as engine:
-        await engine.ingest(DOCUMENTS[:50], scope=scope)
+        await engine.ingest(IngestionRequest(documents=DOCUMENTS[:50], scope=scope))
         in_flight = [
-            asyncio.create_task(engine.retrieve(f"topic {i}", scope=scope)) for i in range(16)
+            asyncio.create_task(engine.retrieve(RetrievalRequest(query=f"topic {i}", scope=scope)))
+            for i in range(16)
         ]
         await asyncio.sleep(0.05)
         await engine.close()
         results = await asyncio.gather(*in_flight)
         assert all(result.status is ResultStatus.COMPLETE for result in results)
         with pytest.raises(LifecycleError):
-            await engine.retrieve("after close", scope=scope)
+            await engine.retrieve(RetrievalRequest(query="after close", scope=scope))

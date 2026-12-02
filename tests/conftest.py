@@ -34,8 +34,14 @@ _seed_qdrant_thread_probe()
 
 @pytest.fixture(scope="session", autouse=True)
 async def shared_resource_manager() -> AsyncIterator[ResourceManager]:
-    """Start one manager per session; starting one costs about a second of sampling."""
-    manager = ResourceManager(ResourceConfig(cpu_budget_fraction=0.05))
+    """Start one manager per session; starting one costs about a second of sampling.
+
+    The monitoring CPU budget is generous because CPU-saturating test workloads on small
+    CI hosts and cold containers otherwise trip resourcera's strict self-overhead policy,
+    which suspends admission. That policy belongs to resourcera; these tests check
+    RetrievalLoom behaviour, and admission rejection is covered by dedicated fakes.
+    """
+    manager = ResourceManager(ResourceConfig(cpu_budget_fraction=0.25))
     await manager.start()
     SHARED.append(manager)
     try:

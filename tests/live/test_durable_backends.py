@@ -12,9 +12,12 @@ from retrievalloom import (
     GraphEntityInput,
     GraphRelationshipInput,
     GraphRepresentation,
+    IngestionRequest,
     RetrievalConfig,
     RetrievalExecutionConfig,
+    RetrievalRequest,
     Scope,
+    StatusRequest,
     StructureNodeInput,
     StructureRepresentation,
     TextRepresentation,
@@ -82,7 +85,7 @@ def methods(result: RetrievalResult) -> set[tuple[Channel, str]]:
 
 async def durable_generations(engine: RetrievalEngine) -> dict[str, str]:
     """Active generation per durable method."""
-    status = await engine.status(scope=SCOPE)
+    status = await engine.status(StatusRequest(scope=SCOPE))
     return {
         item.method: item.generation_id
         for item in status.generations
@@ -95,11 +98,11 @@ async def test_durable_backends_survive_restart(tmp_path: Path) -> None:
     async with running_engine(
         Components(embedding=HashEmbedding()), tmp_path, retrieval=ALL_CHANNELS
     ) as engine:
-        report = await engine.ingest([DOCUMENT], scope=SCOPE)
+        report = await engine.ingest(IngestionRequest(documents=[DOCUMENT], scope=SCOPE))
         assert not report.warnings
         before = await durable_generations(engine)
         assert set(before) == DURABLE
-        first = await engine.retrieve("asyncio event loops", scope=SCOPE)
+        first = await engine.retrieve(RetrievalRequest(query="asyncio event loops", scope=SCOPE))
     assert {"graph", "structure", "metadata.db"} <= _entry_names(tmp_path)
 
     embedding = HashEmbedding()
@@ -108,7 +111,7 @@ async def test_durable_backends_survive_restart(tmp_path: Path) -> None:
     ) as restarted:
         assert await durable_generations(restarted) == before
         assert embedding.calls == 0  # nothing durable was re-embedded on start
-        again = await restarted.retrieve("asyncio event loops", scope=SCOPE)
+        again = await restarted.retrieve(RetrievalRequest(query="asyncio event loops", scope=SCOPE))
         assert again.status is ResultStatus.COMPLETE
         assert methods(again) == methods(first)
         assert {Channel.INDEX, Channel.GRAPH, Channel.STRUCTURE} <= {c for c, _ in methods(again)}
@@ -116,7 +119,11 @@ async def test_durable_backends_survive_restart(tmp_path: Path) -> None:
             e.sources[0].document_id for e in first.evidence
         ]
         graph_only = await restarted.retrieve(
-            "Python", scope=SCOPE, config=RetrievalExecutionConfig(index=False, structure=False)
+            RetrievalRequest(
+                query="Python",
+                scope=SCOPE,
+                execution=RetrievalExecutionConfig(index=False, structure=False),
+            )
         )
         assert graph_only.evidence
         assert {channel for channel, _ in methods(graph_only)} == {Channel.GRAPH}

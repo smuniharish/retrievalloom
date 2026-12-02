@@ -28,13 +28,13 @@ models/flashrank/
 ```python
 from pathlib import Path
 
-from retrievalloom import RerankingConfig, RetrievalConfig, create_retrieval_engine
+from retrievalloom import EngineConfig, RerankingConfig, RetrievalConfig, create_retrieval_engine
 from retrievalloom.evidence.rerank import FlashRankReranker
 
 model_dir = Path("models/flashrank")
 assert FlashRankReranker(model_dir).model_path.is_file()  # never downloads
 engine = create_retrieval_engine(
-    retrieval=RetrievalConfig(reranking=RerankingConfig(model_dir=model_dir))
+    EngineConfig(retrieval=RetrievalConfig(reranking=RerankingConfig(model_dir=model_dir)))
 )
 ```
 
@@ -61,11 +61,17 @@ licensed.
 ## Use your own reranker or NLI model
 
 ```python
-from retrievalloom import Components, NLIConfig, RetrievalConfig, create_retrieval_engine
+from retrievalloom import (
+    EngineConfig,
+    Components,
+    NLIConfig,
+    RetrievalConfig,
+    create_retrieval_engine,
+)
 
 engine = create_retrieval_engine(
-    components=Components(reranker=my_reranker, nli=my_nli),  # your RerankerABC and NLIABC
-    retrieval=RetrievalConfig(nli=NLIConfig(enabled=True)),
+    EngineConfig(retrieval=RetrievalConfig(nli=NLIConfig(enabled=True))),
+    components=Components(reranker=my_reranker, nli=my_nli),
 )
 ```
 
@@ -75,7 +81,9 @@ Writing these classes is covered by the `retrievalloom-extend` skill.
 
 ```python
 result = await engine.retrieve(
-    "is the cache enabled", scope=scope, claims=["the cache is on by default"]
+    RetrievalRequest(
+        query="is the cache enabled", scope=scope, claims=["the cache is on by default"]
+    )
 )
 for item in result.evidence:
     summary = item.nli_summary

@@ -16,11 +16,16 @@ from access_policy_template import TeamAccessPolicy
 from retrievalloom import (
     AccessDeniedError,
     Components,
+    DeleteRequest,
     DocumentInput,
+    EngineConfig,
     Eq,
+    IngestionRequest,
     LifecycleConfig,
+    PurgeRequest,
     RerankingConfig,
     RetrievalConfig,
+    RetrievalRequest,
     Scope,
     TextRepresentation,
     create_retrieval_engine,
@@ -42,50 +47,69 @@ def ids(result: RetrievalResult) -> list[str]:
 @pytest.fixture
 async def engine() -> AsyncIterator[RetrievalEngine]:
     engine = create_retrieval_engine(
+        EngineConfig(
+            retrieval=RetrievalConfig(reranking=RerankingConfig(enabled=False)),
+            lifecycle=LifecycleConfig(background=False),
+        ),
         components=Components(access_policy=TeamAccessPolicy()),
-        retrieval=RetrievalConfig(reranking=RerankingConfig(enabled=False)),
-        lifecycle=LifecycleConfig(background=False),
     )
     async with engine:
         await engine.ingest(
-            [
-                DocumentInput(
-                    id=doc_id,
-                    metadata={"team": team},
-                    representations=(TextRepresentation(text=f"{team} setup guide"),),
-                )
-                for doc_id, team in (("vpn", "network"), ("pay", "finance"))
-            ],
-            scope=ACME,
-            principal="alice",
+            IngestionRequest(
+                documents=[
+                    DocumentInput(
+                        id=doc_id,
+                        metadata={"team": team},
+                        representations=(TextRepresentation(text=f"{team} setup guide"),),
+                    )
+                    for doc_id, team in (("vpn", "network"), ("pay", "finance"))
+                ],
+                scope=ACME,
+                principal="alice",
+            )
         )
         yield engine
 
 
 async def test_row_filter_limits_retrieval(engine: RetrievalEngine) -> None:
-    assert sorted(ids(await engine.retrieve("setup guide", scope=ACME, principal="alice"))) == [
+    assert sorted(
+        ids(
+            await engine.retrieve(
+                RetrievalRequest(query="setup guide", scope=ACME, principal="alice")
+            )
+        )
+    ) == [
         "pay",
         "vpn",
     ]
-    assert ids(await engine.retrieve("setup guide", scope=ACME, principal="bob")) == ["vpn"]
+    assert ids(
+        await engine.retrieve(RetrievalRequest(query="setup guide", scope=ACME, principal="bob"))
+    ) == ["vpn"]
 
 
 async def test_caller_filters_cannot_widen_the_row_filter(engine: RetrievalEngine) -> None:
     result = await engine.retrieve(
-        "setup guide", scope=ACME, principal="bob", filters=Eq(field="team", value="finance")
+        RetrievalRequest(
+            query="setup guide",
+            scope=ACME,
+            principal="bob",
+            filters=Eq(field="team", value="finance"),
+        )
     )
     assert ids(result) == []
 
 
 async def test_read_only_principal_cannot_write(engine: RetrievalEngine) -> None:
     with pytest.raises(AccessDeniedError):
-        await engine.delete(["vpn"], scope=ACME, principal="bob")
+        await engine.delete(DeleteRequest(document_ids=["vpn"], scope=ACME, principal="bob"))
     with pytest.raises(AccessDeniedError):
-        await engine.purge(["vpn"], scope=ACME, principal="bob")
+        await engine.purge(PurgeRequest(document_ids=["vpn"], scope=ACME, principal="bob"))
 
 
 async def test_other_tenants_and_anonymous_callers_are_denied(engine: RetrievalEngine) -> None:
     with pytest.raises(AccessDeniedError):
-        await engine.retrieve("setup guide", scope=GLOBEX, principal="alice")
+        await engine.retrieve(
+            RetrievalRequest(query="setup guide", scope=GLOBEX, principal="alice")
+        )
     with pytest.raises(AccessDeniedError):
-        await engine.retrieve("setup guide", scope=ACME)
+        await engine.retrieve(RetrievalRequest(query="setup guide", scope=ACME))

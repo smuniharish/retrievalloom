@@ -20,8 +20,8 @@ skills, they check:
   relative link resolves.
 - **Bundled files.** `SKILL.md` names every script and asset, so the agent
   can find it.
-- **The setup check.** `verify_setup.py` passes with warnings treated as
-  errors, prints valid JSON with `--json`, and fails for a server it can't
+- **The setup check.** `verify_setup.py` passes with Python warnings treated
+  as errors, reports degraded capabilities as `WARN` (failing with `--strict`), prints valid JSON with `--json`, and fails for a server it can't
   reach.
 - **Templates.** The behavior test template and every extension template
   pass their tests, including the contract kits.
