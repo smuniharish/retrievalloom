@@ -5,6 +5,29 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-03
+
+### Added
+
+- `MetadataTransactionABC.list_deleted_coverage` returns the coverage rows of a
+  unit whose document is deleted or gone. The base class pages through
+  `list_coverage`; the SQLite and PostgreSQL stores answer it with one query.
+
+### Changed
+
+- `In` filters look values up in a hash index built once per filter, so
+  matching costs the same with ten values or a hundred thousand. Matching rules
+  are unchanged: `True` never matches `1`, `1` matches `1.0`, and list values
+  match item by item.
+- Indexing passes are faster. An incremental pass reads each document's
+  objects once across all versions, and removing deleted documents queries
+  only deleted documents instead of scanning pending coverage.
+
+### Fixed
+
+- Deleted documents are removed from the index even when more than 10,000
+  other documents are waiting to be indexed.
+
 ## [1.0.0] - 2026-12-03
 
 This release corrects the public API and several correctness defects. It is

@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 from collections import defaultdict
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -58,6 +59,18 @@ _NO_WATERMARK = -1
 PURGE_LOG_SEQ = "purge_log_seq"
 
 type GraphDeriver = Callable[[Scope, Sequence[str]], Awaitable[int]]
+
+
+@dataclass(slots=True)
+class _Work:
+    """A pending document of an incremental pass and the objects read for it."""
+
+    row: CoverageRecord
+    document: DocumentRecord
+    objects: list[DerivedObject]
+    """Live objects of the document's current version, to write."""
+    stale: list[str]
+    """Ids of objects of its other versions, to remove once it is published."""
 
 
 class ReaderTracker:
@@ -390,16 +403,14 @@ class UnitIndexer:
         key = unit.key(scope)
         while True:
             async with self._store.transaction(scope, write=False) as transaction:
-                rows = await transaction.list_coverage(key, _WORK_STATES, limit=10_000)
-                documents = await transaction.get_documents_by_uid(
-                    scope.key, [row.document_uid for row in rows]
+                deleted = await transaction.list_deleted_coverage(
+                    key, _WORK_STATES, limit=self._config.batch_size
                 )
-                deleted = [
-                    row
-                    for row in rows
-                    if (document := documents.get(row.document_uid)) is None
-                    or document.state == DocumentState.DELETED
-                ][: self._config.batch_size]
+                if not deleted:
+                    return
+                documents = await transaction.get_documents_by_uid(
+                    scope.key, [row.document_uid for row in deleted]
+                )
                 listed = await transaction.list_objects_for_documents(
                     scope.key, [(row.document_uid, None) for row in deleted], unit.kinds
                 )
@@ -414,8 +425,6 @@ class UnitIndexer:
                     ),
                     default=0,
                 )
-            if not deleted:
-                return
             if object_ids:
                 await self._readers.wait_for_snapshots_before(scope.key, deleted_at_seq)
                 await self.remove_objects(scope, unit, generation_id, object_ids)
@@ -635,6 +644,7 @@ class UnitIndexer:
                     )
                     retired = old.generation_id
             seq = await transaction.next_commit_seq()
+            fingerprint = unit.fingerprint
             after: str | None = None
             while True:
                 documents = await transaction.list_documents(
@@ -670,7 +680,7 @@ class UnitIndexer:
                             indexed_metadata_revision=document.metadata_revision
                             if state == CoverageState.READY
                             else None,
-                            dependency_fingerprint=unit.fingerprint,
+                            dependency_fingerprint=fingerprint,
                             state=state,
                             attempts=0,
                             updated_at=now,
@@ -763,17 +773,22 @@ class UnitIndexer:
                 ]
                 found = await transaction.list_objects_for_documents(
                     scope.key,
-                    [(document.document_uid, document.version) for _, document in active],
+                    [(document.document_uid, None) for _, document in active],
                     unit.kinds,
                 )
-                work: list[tuple[CoverageRecord, DocumentRecord, list[DerivedObject]]] = [
-                    (
+                work: list[_Work] = [
+                    _Work(
                         row,
                         document,
                         [
                             obj
                             for obj in found[document.document_uid]
-                            if obj.state == ObjectState.LIVE
+                            if obj.version == document.version and obj.state == ObjectState.LIVE
+                        ],
+                        [
+                            obj.object_id
+                            for obj in found[document.document_uid]
+                            if obj.version != document.version
                         ],
                     )
                     for row, document in active
@@ -782,10 +797,10 @@ class UnitIndexer:
                 return
             try:
                 await self._write(
-                    scope, unit, generation_id, [obj for _, _, objects in work for obj in objects]
+                    scope, unit, generation_id, [obj for item in work for obj in item.objects]
                 )
             except BaseException as exc:
-                await self._record_failure(scope, [row for row, _, _ in work], exc)
+                await self._record_failure(scope, [item.row for item in work], exc)
                 raise
             seq, stale = await self._commit_incremental(scope, unit, generation_id, work)
             if stale:
@@ -797,32 +812,36 @@ class UnitIndexer:
         scope: Scope,
         unit: IndexUnit,
         generation_id: str,
-        work: list[tuple[CoverageRecord, DocumentRecord, list[DerivedObject]]],
+        work: list[_Work],
     ) -> tuple[int, list[str]]:
         """Publish written documents; return the commit seq and ids of other versions."""
         key = unit.key(scope)
+        fingerprint = unit.fingerprint
         stale: list[str] = []
         now = self._clock()
         async with self._store.transaction(scope, write=True) as transaction:
             current = await transaction.get_change_seqs(
-                scope.key, [document.document_uid for _, document, _ in work]
+                scope.key, [item.document.document_uid for item in work]
             )
             seq = await transaction.next_commit_seq()
             updates: list[CoverageRecord] = []
             published: list[DocumentRecord] = []
-            for row, document, objects in work:
+            for item in work:
+                document = item.document
                 if current.get(document.document_uid) != document.change_seq:
                     continue  # changed while writing; stays pending for the next pass
                 published.append(document)
-                state = CoverageState.READY if objects else CoverageState.NOT_APPLICABLE
+                # Unchanged since the read, so no version was added or written meanwhile.
+                stale.extend(item.stale)
+                state = CoverageState.READY if item.objects else CoverageState.NOT_APPLICABLE
                 updates.append(
-                    row.model_copy(
+                    item.row.model_copy(
                         update={
                             "generation_id": generation_id,
                             "target_version": document.version,
                             "indexed_version": document.version,
                             "indexed_metadata_revision": document.metadata_revision,
-                            "dependency_fingerprint": unit.fingerprint,
+                            "dependency_fingerprint": fingerprint,
                             "state": state,
                             "attempts": 0,
                             "last_error": None,
@@ -833,15 +852,6 @@ class UnitIndexer:
             await transaction.open_visibility_many(
                 key, [(document.document_uid, document.version) for document in published], seq
             )
-            versions = await transaction.list_objects_for_documents(
-                scope.key, [(document.document_uid, None) for document in published], unit.kinds
-            )
-            for document in published:
-                stale.extend(
-                    obj.object_id
-                    for obj in versions[document.document_uid]
-                    if obj.version != document.version
-                )
             await transaction.upsert_coverage(updates)
         return seq, stale
 

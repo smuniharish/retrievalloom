@@ -91,6 +91,9 @@ CROSS_SCOPE: dict[str, Call] = {
     "upsert_coverage": lambda tx: tx.upsert_coverage([coverage(OTHER, "doc-1")]),
     "get_coverage": lambda tx: tx.get_coverage(FOREIGN_UNIT, [FOREIGN_UID]),
     "list_coverage": lambda tx: tx.list_coverage(FOREIGN_UNIT, [CoverageState.PENDING]),
+    "list_deleted_coverage": lambda tx: tx.list_deleted_coverage(
+        FOREIGN_UNIT, [CoverageState.PENDING]
+    ),
     "get_coverage_watermark": lambda tx: tx.get_coverage_watermark(FOREIGN_UNIT),
     "set_coverage_watermark": lambda tx: tx.set_coverage_watermark(FOREIGN_UNIT, 1),
     "list_changed_documents": lambda tx: tx.list_changed_documents(OTHER.key, after_seq=0),

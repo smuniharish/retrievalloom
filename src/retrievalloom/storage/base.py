@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Self
 
 from retrievalloom.contracts.component import ComponentABC
 from retrievalloom.domain.base import FrozenModel, utc_now
+from retrievalloom.domain.records import DocumentState
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -26,7 +27,6 @@ if TYPE_CHECKING:
         CoverageState,
         DerivedObject,
         DocumentRecord,
-        DocumentState,
         DocumentVersion,
         GenerationState,
         IndexGeneration,
@@ -473,6 +473,32 @@ class MetadataTransactionABC(ABC):
 
         ``after_document_uid`` pages: only rows with a greater document uid are returned.
         """
+
+    async def list_deleted_coverage(
+        self, unit: UnitKey, states: Sequence[CoverageState], *, limit: int = 1000
+    ) -> Sequence[CoverageRecord]:
+        """Coverage rows of a unit in the given states whose document is deleted or gone.
+
+        Ordered by document uid, like :meth:`list_coverage`. This default pages through
+        :meth:`list_coverage`; stores that can join coverage to documents override it.
+        """
+        found: list[CoverageRecord] = []
+        after: str | None = None
+        while len(found) < limit:
+            rows = await self.list_coverage(unit, states, limit=limit, after_document_uid=after)
+            if not rows:
+                break
+            documents = await self.get_documents_by_uid(
+                unit.scope_key, [row.document_uid for row in rows]
+            )
+            found.extend(
+                row
+                for row in rows
+                if (document := documents.get(row.document_uid)) is None
+                or document.state == DocumentState.DELETED
+            )
+            after = rows[-1].document_uid
+        return found[:limit]
 
     @abstractmethod
     async def get_coverage_watermark(self, unit: UnitKey) -> int | None:

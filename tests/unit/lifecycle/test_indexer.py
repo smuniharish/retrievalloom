@@ -35,6 +35,7 @@ from retrievalloom.lifecycle.derivation import derive_chunks
 from retrievalloom.lifecycle.indexer import ReaderTracker, _supporting_versions, task_units
 from retrievalloom.lifecycle.ingestion import GraphDerivation
 from retrievalloom.lifecycle.units import DICTIONARY_DIGEST, DICTIONARY_REVISION, ItemPreparer
+from retrievalloom.storage.base import MetadataTransactionABC
 from retrievalloom.storage.sqlite import SQLiteTransaction
 from tests.fakes import CapitalizedExtractor
 from tests.unit.lifecycle.helpers import (
@@ -410,6 +411,28 @@ async def test_deleted_documents_are_removed_from_the_active_generation(
     await h.indexer.run(SCOPE, h.unit)
     assert (await coverage(h, "t2")).state == CoverageState.DELETED
     assert [m for m, _ in backend.calls].count("remove") == removes
+
+
+async def test_deleted_documents_are_paged_past_pending_active_ones(
+    store: SQLiteMetadataStore,
+) -> None:
+    h = harness(store, lifecycle=LifecycleConfig(background=False, batch_size=1))
+    await h.ingestion.ingest([text_doc(f"d{i}", f"t{i}") for i in range(4)], SCOPE)
+    await h.indexer.run(SCOPE, h.unit)
+    await h.ingestion.ingest([text_doc("d0", "t0b"), text_doc("d2", "t2b")], SCOPE)
+    await h.ingestion.delete(["d1", "d3"], SCOPE)
+    async with store.transaction(SCOPE, write=False) as transaction:
+        key, states = h.unit.key(SCOPE), [CoverageState.PENDING, CoverageState.STALE]
+        for limit in (1, 10):
+            rows = await transaction.list_deleted_coverage(key, states, limit=limit)
+            default = await MetadataTransactionABC.list_deleted_coverage(
+                transaction, key, states, limit=limit
+            )
+            assert rows == default
+            assert len(rows) == min(limit, 2)
+    await h.indexer.run(SCOPE, h.unit)
+    assert set((await active_items(h)).values()) == {"t0b", "t2b"}
+    assert {(await coverage(h, d)).state for d in ("d1", "d3")} == {CoverageState.DELETED}
 
 
 async def test_document_deleted_during_incremental_pass_is_left_for_next_round(

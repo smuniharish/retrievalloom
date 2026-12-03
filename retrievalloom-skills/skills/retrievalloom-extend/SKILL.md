@@ -21,7 +21,7 @@ compatibility: >-
   (pip install "retrievalloom[testing]"). The templates and their tests run
   offline and download nothing.
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
   documentation: "https://retrievalloom.readthedocs.io/en/latest/guide/how-to/custom-backends/"
 ---
 

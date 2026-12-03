@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import operator
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, JsonValue, model_validator
+from pydantic import Field, JsonValue, PrivateAttr, model_validator
 
 from retrievalloom.domain.base import FrozenModel
 
@@ -17,6 +18,30 @@ _COMPARATORS: dict[str, Callable[[Any, Any], Any]] = {
     "lt": operator.lt,
     "lte": operator.le,
 }
+
+
+@dataclass(frozen=True, slots=True)
+class _Options:
+    """``In`` options split for lookup: scalars by key, mappings and lists by equality."""
+
+    values: tuple[JsonValue, ...]
+    scalars: frozenset[tuple[bool, Any]]
+    mappings: tuple[dict[str, Any], ...]
+    lists: tuple[list[Any], ...]
+
+
+class _OptionsCache:
+    """Holds the indexed options; every cache compares equal, so models compare by fields."""
+
+    __slots__ = ("options",)
+
+    def __init__(self) -> None:
+        self.options: _Options | None = None
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _OptionsCache)
+
+    __hash__ = None  # type: ignore[assignment]
 
 
 class _Predicate(FrozenModel):
@@ -35,6 +60,55 @@ class In(_Predicate):
 
     op: Literal["in"] = "in"
     values: tuple[JsonValue, ...] = Field(min_length=1)
+
+    _cache: _OptionsCache = PrivateAttr(default_factory=_OptionsCache)
+
+    def _options(self) -> _Options:
+        """Options indexed for one lookup per value, rebuilt when ``values`` is replaced."""
+        lookup = self._cache.options
+        if lookup is None or lookup.values is not self.values:
+            lookup = _Options(
+                values=self.values,
+                scalars=frozenset(
+                    _scalar_key(option)
+                    for option in self.values
+                    if not isinstance(option, dict | list)
+                ),
+                mappings=tuple(option for option in self.values if isinstance(option, dict)),
+                lists=tuple(option for option in self.values if isinstance(option, list)),
+            )
+            self._cache.options = lookup
+        return lookup
+
+    def matches(self, value: Any) -> bool:
+        """Whether ``value`` equals an option; a list value matches when any item does."""
+        options = self._options()
+        if isinstance(value, list):
+            return any(_matches_any(options, item) for item in value)
+        return _matches_any(options, value)
+
+
+def _matches_any(options: _Options, value: Any) -> bool:
+    if isinstance(value, list):
+        return value in options.lists or any(_matches_item(options, item) for item in value)
+    return _matches_item(options, value)
+
+
+def _matches_item(options: _Options, value: Any) -> bool:
+    """Whether ``value`` equals a non-list option; nested lists match by any item."""
+    if isinstance(value, list):
+        return any(_matches_item(options, item) for item in value)
+    if isinstance(value, dict):
+        return value in options.mappings
+    try:
+        return _scalar_key(value) in options.scalars
+    except TypeError:  # an unhashable value equals no JSON scalar
+        return False
+
+
+def _scalar_key(value: Any) -> tuple[bool, Any]:
+    """Hash key under which equal scalars collide, but ``True`` and ``1`` do not."""
+    return (isinstance(value, bool), value)
 
 
 class Range(_Predicate):
@@ -128,11 +202,7 @@ def evaluate(expression: FilterExpression | None, record: Mapping[str, Any]) -> 
     if isinstance(expression, Eq):
         return _values_equal(value, expression.value)
     if isinstance(expression, In):
-        if isinstance(value, list):
-            return any(
-                _values_equal(item, option) for item in value for option in expression.values
-            )
-        return any(_values_equal(value, option) for option in expression.values)
+        return expression.matches(value)
     bounds = {
         "gt": expression.gt,
         "gte": expression.gte,

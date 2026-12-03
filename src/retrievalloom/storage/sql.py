@@ -1606,6 +1606,37 @@ class SQLAlchemyTransaction(MetadataTransactionABC):
         ).all()
         return [self._coverage(row) for row in rows]
 
+    async def list_deleted_coverage(
+        self, unit: UnitKey, states: Sequence[CoverageState], *, limit: int = 1000
+    ) -> Sequence[CoverageRecord]:
+        """Coverage rows in the given states whose document is deleted or gone."""
+        self._guard(unit.scope_key)
+        table = t.coverage
+        documents = t.documents
+        rows = (
+            await self._exec(
+                sa.select(table)
+                .outerjoin(
+                    documents,
+                    sa.and_(
+                        documents.c.document_uid == table.c.document_uid,
+                        documents.c.scope_key == table.c.scope_key,
+                    ),
+                )
+                .where(
+                    self._unit_filter(table, unit),
+                    table.c.state.in_([state.value for state in states]),
+                    sa.or_(
+                        documents.c.document_uid.is_(None),
+                        documents.c.state == DocumentState.DELETED.value,
+                    ),
+                )
+                .order_by(table.c.document_uid.concat(""))
+                .limit(limit)
+            )
+        ).all()
+        return [self._coverage(row) for row in rows]
+
     async def get_coverage_watermark(self, unit: UnitKey) -> int | None:
         """Coverage watermark of ``unit``."""
         self._guard(unit.scope_key)

@@ -228,6 +228,56 @@ def test_single_value_in_equals_eq(field: str, value: Any, record: dict[str, Any
     )
 
 
+json_values = st.recursive(
+    scalars | st.floats(-5, 5, allow_nan=False),
+    lambda inner: st.lists(inner, max_size=3) | st.dictionaries(st.sampled_from("xy"), inner),
+    max_leaves=6,
+)
+
+
+@settings(max_examples=300)
+@given(json_values, st.lists(json_values, min_size=1, max_size=5))
+def test_in_matches_list_values_item_by_item(value: Any, options: list[Any]) -> None:
+    items = value if isinstance(value, list) else [value]
+    expected = any(
+        evaluate(Eq(field="f", value=option), {"f": item}) for item in items for option in options
+    )
+    assert evaluate(In(field="f", values=tuple(options)), {"f": value}) is expected
+
+
+@pytest.mark.parametrize(
+    ("value", "options", "expected"),
+    [
+        (1, (True,), False),
+        (True, (1,), False),
+        (1, (1.0,), True),
+        ([[1, 2]], ([1, 2],), True),
+        ([[[3]]], (3,), True),
+        ([{"a": 1}], ({"a": 1},), True),
+        ({"a": 1}, ({"a": 1}, "a"), True),
+        ([(1, [2])], (1,), False),
+        ("a", ({"a": 1}, ["a"]), False),
+    ],
+)
+def test_in_matching_rules(value: Any, options: tuple[Any, ...], expected: bool) -> None:
+    assert In(field="f", values=options).matches(value) is expected
+
+
+def test_in_lookup_follows_replaced_values() -> None:
+    first = In(field="f", values=("a",))
+    assert first.matches("a")
+    second = first.model_copy(update={"values": ("b",)})
+    assert second.matches("b")
+    assert not second.matches("a")
+    assert first == In(field="f", values=("a",))
+    assert first != second
+
+
+def test_in_with_many_values_matches_many_records() -> None:
+    expression = In(field="f", values=tuple(range(100_000)))
+    assert sum(evaluate(expression, {"f": value}) for value in range(50_000, 150_000)) == 50_000
+
+
 @pytest.mark.parametrize("value", [False, True])
 def test_eq_matches_a_boolean_inside_a_list(value: bool) -> None:
     record = {"f": [value, 0]}

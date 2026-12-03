@@ -21,7 +21,7 @@ compatibility: >-
   extras. scripts/verify_setup.py runs offline in the project's Python
   environment and never downloads models.
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
   documentation: "https://retrievalloom.readthedocs.io"
 ---
 
