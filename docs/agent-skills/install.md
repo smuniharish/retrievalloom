@@ -99,7 +99,7 @@ test the skills, so you can leave them out.
 
     ```text
     PASS  Python 3.14.4 (<3.15,>=3.12 required)
-    PASS  retrievalloom 0.2.0
+    PASS  retrievalloom 1.0.0
     PASS  pydantic 2.14.4 (<3,>=2.14.4 required)
     ...
     PASS  extra 'postgres': asyncpg 0.32.0 (>=0.32.0 required)
