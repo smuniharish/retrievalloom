@@ -34,6 +34,24 @@ Configure `index_wait`, `background`, `wait_for_rebuild` and the relevant
 timeouts to balance startup time, write latency and search readiness. See
 [Backfill and rebuild](../how-to/backfill-and-rebuild.md).
 
+## Manual maintenance
+
+`run_lifecycle_once(LifecycleRoundRequest(scope=scope, principal=principal))`
+runs indexing, retries, lease cleanup and retention only for that scope.
+It requires `Action.LIFECYCLE_ROUND`. Custom metadata stores must implement
+`MetadataTransactionABC.purge_scoped_expired_leases` to support manual scoped
+rounds. The default implementation raises rather than falling back to global
+cleanup.
+
+The engine-owned background scheduler also renews the instance's registration
+and cleans up expired instances. If you have disabled the scheduler for a
+long-running engine sharing a store, schedule an authorized
+`run_global_lifecycle_once(GlobalLifecycleRoundRequest(principal=operator))`
+more frequently than `LifecycleConfig.instance_ttl`. That call can process
+every scope. Grant `Action.ADMIN_LIFECYCLE` only to a trusted operator through
+`AccessPolicyABC.authorize_global`; scoped rounds do not renew the registration.
+See [Security](../../security.md).
+
 ## Failures
 
 Retryable backend failures can be retried automatically after

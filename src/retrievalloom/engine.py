@@ -99,6 +99,7 @@ if TYPE_CHECKING:
     from retrievalloom.domain.requests import (
         BackfillRequest,
         DeleteRequest,
+        GlobalLifecycleRoundRequest,
         IngestionRequest,
         LifecycleRoundRequest,
         PurgeRequest,
@@ -458,21 +459,52 @@ class RetrievalEngine:
         Without a background scheduler this runs lifecycle rounds itself.
 
         Raises:
+            AccessDeniedError: The access policy denied waiting in the task's scope.
             OperationTimeoutError: ``timeout`` elapsed first.
             LifecycleError: The task is unknown in its scope.
         """
         async with self._operation() as runtime:
-            return await runtime.coordinator.wait_for(request.task, timeout=request.timeout)
+            ref = request.task
+            try:
+                async with asyncio.timeout(request.timeout):
+                    scope = await runtime.coordinator.resolve_task_scope(ref)
+                    # Check the claimed scope on misses so a denied caller cannot test existence.
+                    await self._authorize(
+                        runtime, request.principal, scope or ref.scope, Action.WAIT
+                    )
+                    if scope is None:
+                        raise LifecycleError(
+                            "unknown lifecycle task", details={"task_id": ref.task_id}
+                        )
+                    return await runtime.coordinator.wait_for(ref.task_id, scope)
+            except TimeoutError as exc:
+                raise OperationTimeoutError(
+                    "lifecycle task did not finish in time", details={"task_id": ref.task_id}
+                ) from exc
 
     async def run_lifecycle_once(self, request: LifecycleRoundRequest) -> RefreshResult:
-        """Run one maintenance and indexing round now (for externally scheduled deployments).
+        """Run one maintenance and indexing round for the request's scope.
 
-        Returns:
-            The refresh-engine round result; failed units are retried by later rounds.
+        Raises:
+            AccessDeniedError: The access policy denied lifecycle work in the scope.
         """
         async with self._operation() as runtime:
-            await runtime.coordinator.maintain()
+            await self._authorize(runtime, request.principal, request.scope, Action.LIFECYCLE_ROUND)
+            await runtime.coordinator.maintain(request.scope)
             return await runtime.coordinator.run_once(request.scope)
+
+    async def run_global_lifecycle_once(
+        self, request: GlobalLifecycleRoundRequest
+    ) -> RefreshResult:
+        """Run maintenance and indexing across scopes as an authorized administrator.
+
+        Raises:
+            AccessDeniedError: The access policy denied administrative lifecycle work.
+        """
+        async with self._operation() as runtime:
+            await self._authorize(runtime, request.principal, None, Action.ADMIN_LIFECYCLE)
+            await runtime.coordinator.maintain()
+            return await runtime.coordinator.run_once()
 
     async def status(self, request: StatusRequest) -> ScopeStatus:
         """Documents, coverage, generations and lifecycle tasks of the request's scope."""
@@ -838,9 +870,14 @@ class RetrievalEngine:
                 )
 
     async def _authorize(
-        self, runtime: _Runtime, principal: str | None, scope: Scope, action: Action
+        self, runtime: _Runtime, principal: str | None, scope: Scope | None, action: Action
     ) -> None:
-        decision = await runtime.access.authorize(principal, scope, action)
+        if action is Action.ADMIN_LIFECYCLE:
+            decision = await runtime.access.authorize_global(principal, action)
+        else:
+            if scope is None:
+                raise ValidationError("scope is required", details={"action": action.value})
+            decision = await runtime.access.authorize(principal, scope, action)
         if not decision.allowed:
             raise AccessDeniedError(
                 "operation denied by the access policy",

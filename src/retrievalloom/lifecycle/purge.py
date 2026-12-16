@@ -314,8 +314,8 @@ class DocumentEraser:
         async with self._following, self._store.transaction(write=False) as transaction:
             self._watermarks = dict(await transaction.purge_log_heads())
 
-    async def evict_purged(self) -> int:
-        """Remove objects purged since the last call from this engine's engine-local units.
+    async def evict_purged(self, scope: Scope | None = None) -> int:
+        """Remove purged objects from engine-local units, optionally for only ``scope``.
 
         Durable units are shared and were cleaned by the purging engine. When entries
         this engine has not applied were pruned from the log, its engine-local units of
@@ -327,15 +327,21 @@ class DocumentEraser:
             return 0
         async with self._following:
             watermarks = self._watermarks
-            async with self._store.transaction(write=False) as transaction:
+            async with self._store.transaction(scope, write=False) as transaction:
                 heads = await transaction.purge_log_heads()
+                if scope is not None:
+                    heads = {scope.key: heads.get(scope.key, 0)}
                 if watermarks is None:
                     self._watermarks = dict(heads)
                     return 0
                 behind = sorted(key for key, head in heads.items() if head > watermarks.get(key, 0))
                 if not behind:
                     return 0
-                scopes = {scope.key: scope for scope in await transaction.list_scopes()}
+                scopes = (
+                    {item.key: item for item in await transaction.list_scopes()}
+                    if scope is None
+                    else {scope.key: scope}
+                )
             applied = 0
             for scope_key in behind:
                 applied += await self._follow(scopes[scope_key], units, watermarks)

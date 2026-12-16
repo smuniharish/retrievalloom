@@ -29,7 +29,7 @@ for warning in result.warnings:
 | Qdrant local directory is locked | Local mode opens in one process | Close the other engine, or use a Qdrant server |
 | `BackendUnavailableError` opening the graph | Another process holds the LadybugDB file | One owner process, or a server graph store |
 | `DLL load failed while importing _lbug` on Windows | The `ladybug` wheel needs OpenSSL 3 DLLs from the interpreter | Use a uv-managed Python, or put OpenSSL 3 DLLs on the DLL path |
-| A purged document still in another engine's sparse results | That engine has not run a round since the purge | It is evicted at its next round; foreground engines must call `run_lifecycle_once()` |
+| A purged document still in another engine's sparse index | That engine has not run a round for the scope since the purge | Its next scoped or authorized global round evicts the entry; retrieval already checks the metadata store |
 
 ## Look up a warning code
 

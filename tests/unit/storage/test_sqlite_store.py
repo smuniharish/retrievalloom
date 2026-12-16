@@ -14,6 +14,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from retrievalloom.domain.inputs import Scope
 from retrievalloom.domain.reports import HealthStatus
 from retrievalloom.errors import (
     BackendUnavailableError,
@@ -167,6 +168,20 @@ async def test_ensure_scope_registers_rows_known_only_to_the_database(
         await tx.ensure_scope(SCOPE)  # cached: no query, no duplicate
     async with store.transaction(write=False) as tx:
         assert [scope for scope in await tx.list_scopes() if scope == SCOPE] == [SCOPE]
+
+
+async def test_rolled_back_scope_registration_can_be_retried(store: SQLiteMetadataStore) -> None:
+    scope = Scope(tenant_id="rolled-back")
+    with pytest.raises(RuntimeError, match="abort"):  # noqa: PT012
+        async with store.transaction(scope, write=True) as tx:
+            await tx.ensure_scope(scope)
+            assert await tx.list_documents(scope.key) == []
+            raise RuntimeError("abort")
+    async with store.transaction(scope, write=True) as tx:
+        assert await tx.get_scope(scope.key) is None
+        await tx.ensure_scope(scope)
+    async with store.transaction(scope, write=False) as tx:
+        assert await tx.get_scope(scope.key) == scope
 
 
 # transaction mechanics ----------------------------------------------------------------

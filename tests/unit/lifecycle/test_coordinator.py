@@ -7,6 +7,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING
 
 import pytest
+from refresh_engine import Resource
 
 from retrievalloom.config import LifecycleConfig
 from retrievalloom.domain.records import CoverageState, TaskKind, TaskState
@@ -14,7 +15,6 @@ from retrievalloom.errors import (
     BackendUnavailableError,
     ConfigurationError,
     LifecycleError,
-    OperationTimeoutError,
     TenantIsolationError,
 )
 from retrievalloom.lifecycle.canonical import document_uid
@@ -31,7 +31,12 @@ from tests.unit.lifecycle.helpers import (
 )
 
 if TYPE_CHECKING:
+    from refresh_engine import RefreshRequest, RefreshResult
+
+    from retrievalloom.domain.inputs import Scope
     from retrievalloom.domain.records import CoverageRecord
+    from retrievalloom.domain.reports import LifecycleTaskRef, LifecycleTaskResult
+    from retrievalloom.lifecycle.indexer import IndexUnit
     from retrievalloom.storage.sqlite import SQLiteMetadataStore
 
 
@@ -42,10 +47,14 @@ def harness(
     return build(store, [index_unit(backend or DictIndex())], lifecycle=lifecycle)
 
 
-async def coverage(h: Harness, document_id: str) -> CoverageRecord:
-    uid = document_uid(SCOPE, document_id)
-    async with h.store.transaction(SCOPE, write=False) as transaction:
-        return (await transaction.get_coverage(h.unit.key(SCOPE), [uid]))[uid]
+async def coverage(h: Harness, document_id: str, scope: Scope = SCOPE) -> CoverageRecord:
+    uid = document_uid(scope, document_id)
+    async with h.store.transaction(scope, write=False) as transaction:
+        return (await transaction.get_coverage(h.unit.key(scope), [uid]))[uid]
+
+
+async def await_task(h: Harness, ref: LifecycleTaskRef) -> LifecycleTaskResult:
+    return await asyncio.wait_for(h.coordinator.wait_for(ref.task_id, ref.scope), timeout=10)
 
 
 async def test_unit_lookup_and_resource_ids(store: SQLiteMetadataStore) -> None:
@@ -58,8 +67,9 @@ async def test_unit_lookup_and_resource_ids(store: SQLiteMetadataStore) -> None:
     assert resource_id(SCOPE, h.unit) == f"{SCOPE.key}:index.sparse:inst_local"
     durable = index_unit(DictIndex(durable=True))
     assert resource_id(SCOPE, durable) == f"{SCOPE.key}:index.sparse:-"
-    with pytest.raises(LifecycleError):
-        await h.coordinator.process("nope")
+    invalid = Resource("nope", metadata={"scope_fields": SCOPE.model_dump(), "unit": "index.dense"})
+    with pytest.raises(ConfigurationError):
+        await h.coordinator.process(invalid)
 
 
 async def test_round_indexes_every_scope_that_lags(store: SQLiteMetadataStore) -> None:
@@ -79,9 +89,54 @@ async def test_round_indexes_every_scope_that_lags(store: SQLiteMetadataStore) -
     # A scoped round only touches that scope.
     await h.ingestion.ingest([text_doc("a", "x2")], SCOPE)
     await h.ingestion.ingest([text_doc("b", "y2")], OTHER)
-    await h.coordinator.run_once(SCOPE)
+    scoped = await h.coordinator.run_once(SCOPE)
+    assert scoped.discovered_count == 1
+    assert {execution.resource_id for execution in scoped.executions} == {
+        resource_id(SCOPE, h.unit)
+    }
     assert (await coverage(h, "a")).indexed_version == 2
     assert await h.indexer.needs_work(OTHER, h.unit)
+
+
+async def test_overlapping_rounds_keep_discovery_and_results_in_their_own_scope(
+    store: SQLiteMetadataStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = harness(store)
+    await h.ingestion.ingest([text_doc("a", "x")], SCOPE)
+    await h.ingestion.ingest([text_doc("b", "y")], OTHER)
+    indexing = asyncio.Event()
+    release = asyncio.Event()
+    queued = asyncio.Event()
+    other_id = resource_id(OTHER, h.unit)
+    original_run = h.indexer.run
+    original_refresh = h.coordinator._refresh.refresh
+
+    async def hold_first_scope(scope: Scope, unit: IndexUnit) -> None:
+        if scope == SCOPE:
+            indexing.set()
+            await release.wait()
+        await original_run(scope, unit)
+
+    async def note_submission(request: RefreshRequest) -> RefreshResult:
+        if other_id in request.resource_ids:
+            queued.set()
+        return await original_refresh(request)
+
+    monkeypatch.setattr(h.indexer, "run", hold_first_scope)
+    monkeypatch.setattr(h.coordinator._refresh, "refresh", note_submission)
+    async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+        first = group.create_task(h.coordinator.run_once(SCOPE))
+        await indexing.wait()
+        second = group.create_task(h.coordinator.run_once(OTHER))
+        await queued.wait()
+        release.set()
+    for completed, scope in ((first, SCOPE), (second, OTHER)):
+        result = completed.result()
+        assert result.discovered_count == 1
+        assert [execution.resource_id for execution in result.executions] == [
+            resource_id(scope, h.unit)
+        ]
+        assert not result.errors
 
 
 async def test_failing_unit_fails_its_task_after_max_attempts(
@@ -141,7 +196,7 @@ async def test_backfill_retries_failed_rows_and_completes(store: SQLiteMetadataS
     ref = await h.coordinator.request(SCOPE, TaskKind.BACKFILL, [h.unit])
     row = await coverage(h, "a")
     assert (row.state, row.attempts) == (CoverageState.PENDING, 0)
-    result = await h.coordinator.wait_for(ref, timeout=10)
+    result = await await_task(h, ref)
     assert result.state == TaskState.SUCCEEDED
     row = await coverage(h, "a")
     assert (row.state, row.indexed_version) == (CoverageState.READY, 2)
@@ -150,7 +205,7 @@ async def test_backfill_retries_failed_rows_and_completes(store: SQLiteMetadataS
 async def test_backfill_of_up_to_date_units_succeeds(store: SQLiteMetadataStore) -> None:
     h = harness(store)
     ref = await h.coordinator.request(SCOPE, TaskKind.BACKFILL, [h.unit])
-    assert (await h.coordinator.wait_for(ref, timeout=10)).state == TaskState.SUCCEEDED
+    assert (await await_task(h, ref)).state == TaskState.SUCCEEDED
 
 
 @pytest.mark.parametrize("kind", [TaskKind.BACKFILL, TaskKind.REBUILD])
@@ -160,7 +215,7 @@ async def test_tasks_for_unconfigured_units_fail(
     h = harness(store)
     stranger = index_unit(DictIndex(), method="dense")
     ref = await h.coordinator.request(SCOPE, kind, [h.unit, stranger])
-    result = await h.coordinator.wait_for(ref, timeout=10)
+    result = await await_task(h, ref)
     assert result.state == TaskState.FAILED
     assert result.error is not None
     assert result.error.details == {"units": ["index.dense"]}
@@ -186,7 +241,7 @@ async def test_rebuild_task_and_wait_for(store: SQLiteMetadataStore) -> None:
     # Settling before the rebuild ran leaves the task untouched.
     await h.coordinator._settle_tasks(None, await h.coordinator.run_once(OTHER))
     assert (await h.coordinator.task_result(ref.task_id, SCOPE)).state == TaskState.QUEUED
-    result = await h.coordinator.wait_for(ref, timeout=10)
+    result = await await_task(h, ref)
     assert result.state == TaskState.SUCCEEDED
     assert "lifecycle_task_queued" in h.logger.events("info")
 
@@ -211,7 +266,7 @@ async def test_rebuild_of_several_units_rebuilds_every_unit(store: SQLiteMetadat
     assert await h.indexer.needs_work(SCOPE, units[1])
     assert not await h.indexer.needs_work(SCOPE, units[0])
     await h.indexer.run(SCOPE, units[1])
-    result = await h.coordinator.wait_for(ref, timeout=10)
+    result = await await_task(h, ref)
     assert result.state == TaskState.SUCCEEDED
     after = await active()
     assert set(after) == {"index.sparse", "index.dense"}
@@ -225,10 +280,10 @@ async def test_wait_for_times_out_and_leaves_the_store_intact(store: SQLiteMetad
     for _ in range(5):
         # The deadline cancels in-flight metadata operations; the in-memory database
         # must survive (a cancelled driver call used to replace it with an empty one).
-        with pytest.raises(OperationTimeoutError) as caught:
-            await h.coordinator.wait_for(ref, timeout=0)
-        assert caught.value.details == {"task_id": ref.task_id}
-    assert (await h.coordinator.wait_for(ref, timeout=10)).state == TaskState.SUCCEEDED
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0):
+                await h.coordinator.wait_for(ref.task_id, SCOPE)
+    assert (await await_task(h, ref)).state == TaskState.SUCCEEDED
     assert (await coverage(h, "d0")).state == CoverageState.READY
 
 
@@ -246,7 +301,7 @@ async def test_start_without_background_only_registers(store: SQLiteMetadataStor
     h = harness(store)
     await h.coordinator.start()
     assert not h.coordinator.background
-    h.coordinator.kick()  # no scheduler: no-op
+    h.coordinator.kick(SCOPE)  # no scheduler: no-op
     later = h.clock() + timedelta(days=1)
     async with store.transaction(write=True) as transaction:
         assert await transaction.expired_instances(now=later) == [h.instance_id]
@@ -283,14 +338,14 @@ async def test_tick_reports_failures_without_raising(
 async def test_background_scheduler_runs_rounds(store: SQLiteMetadataStore) -> None:
     h = harness(store, background=True, poll_interval=0.05)
     assert not h.coordinator.background
-    h.coordinator.kick()  # no scheduler yet: no-op
+    h.coordinator.kick(SCOPE)  # no scheduler yet: no-op
     await h.coordinator.start()
     try:
         assert h.coordinator.background
         await h.ingestion.ingest([text_doc("a", "x")], SCOPE)
         ref = await h.coordinator.request(SCOPE, TaskKind.BACKFILL, [h.unit])
-        h.coordinator.kick()  # a kicked round is already running: no-op
-        result = await h.coordinator.wait_for(ref, timeout=10)
+        h.coordinator.kick(SCOPE)  # a kicked round is already running: no-op
+        result = await await_task(h, ref)
         assert result.state == TaskState.SUCCEEDED
         assert (await coverage(h, "a")).state == CoverageState.READY
     finally:
@@ -333,7 +388,7 @@ async def test_stop_cancels_a_kicked_round(
         await asyncio.sleep(60)
 
     monkeypatch.setattr(h.coordinator, "run_once", slow)
-    h.coordinator.kick()
+    h.coordinator.kick(SCOPE)
     await started.wait()
     await h.close()
     assert "lifecycle_round_failed" not in h.logger.events("error")
@@ -406,6 +461,28 @@ async def test_the_retry_sweep_is_throttled(store: SQLiteMetadataStore) -> None:
     h.clock.advance(4.9)
     await h.coordinator.maintain(housekeeping=False)
     assert (await coverage(h, "a")).state == CoverageState.PENDING
+
+
+async def test_scoped_retry_does_not_requeue_foreign_coverage_or_delay_global_retry(
+    store: SQLiteMetadataStore,
+) -> None:
+    backend = DictIndex(durable=True)
+    h = harness(store, backend, max_attempts=1, retry_failed_after=10.0)
+    for scope in (SCOPE, OTHER):
+        await h.ingestion.ingest([text_doc("a", "before")], scope)
+    await h.coordinator.run_once()
+    backend.fail["write"] = BackendUnavailableError("down")
+    for scope in (SCOPE, OTHER):
+        await h.ingestion.ingest([text_doc("a", "after")], scope)
+    await h.coordinator.run_once()
+    assert (await coverage(h, "a", OTHER)).state is CoverageState.FAILED
+    h.clock.advance(10)
+
+    await h.coordinator.maintain(SCOPE, housekeeping=False)
+    assert (await coverage(h, "a")).state is CoverageState.PENDING
+    assert (await coverage(h, "a", OTHER)).state is CoverageState.FAILED
+    await h.coordinator.maintain(housekeeping=False)
+    assert (await coverage(h, "a", OTHER)).state is CoverageState.PENDING
 
 
 @pytest.mark.parametrize(

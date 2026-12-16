@@ -38,7 +38,7 @@ goes into `EngineConfig`; components and infrastructure never do.
 Every operation takes exactly one immutable request object (frozen Pydantic
 model, unknown fields rejected): `IngestionRequest`, `DeleteRequest`,
 `PurgeRequest`, `RetrievalRequest`, `BackfillRequest`, `RebuildRequest`,
-`TaskWaitRequest`, `LifecycleRoundRequest`, `StatusRequest`. Building an
+`TaskWaitRequest`, `LifecycleRoundRequest`, `GlobalLifecycleRoundRequest`, `StatusRequest`. Building an
 invalid request raises `pydantic.ValidationError` before the engine is called.
 
 `EngineResources(*, resource_manager=None, xai_runtime=None, executor=None,
@@ -167,8 +167,9 @@ dotted paths into metadata; `_id` and `_dataset` are reserved. See
 | --- | --- |
 | `await engine.backfill(BackfillRequest(scope=, channels=None, methods=None, principal=None))` | `LifecycleTaskRef` |
 | `await engine.rebuild(RebuildRequest(scope=, channel=, method=None, principal=None))` | `LifecycleTaskRef` |
-| `await engine.wait_for(TaskWaitRequest(task=, timeout=None))` | `LifecycleTaskResult(task_id, kind, state, attempts, error, details)` |
-| `await engine.run_lifecycle_once(LifecycleRoundRequest(scope=None))` | One indexing and maintenance round |
+| `await engine.wait_for(TaskWaitRequest(task=ref, principal=principal, timeout=None))` | `LifecycleTaskResult`; requires `Action.WAIT` in the task's persisted scope |
+| `await engine.run_lifecycle_once(LifecycleRoundRequest(scope=scope, principal=principal))` | One scoped round; requires `Action.LIFECYCLE_ROUND` |
+| `await engine.run_global_lifecycle_once(GlobalLifecycleRoundRequest(principal=operator))` | One global round; requires an explicit `Action.ADMIN_LIFECYCLE` grant from `authorize_global` |
 | `await engine.status(StatusRequest(scope=, principal=None))` | `ScopeStatus(documents_active, documents_deleted, coverage, generations, tasks)` |
 | `await engine.health()` | `HealthReport(component, status, message, details, components)` |
 

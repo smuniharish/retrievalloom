@@ -120,7 +120,7 @@ class TTLCache(CacheABC):
 ROLE_ACTIONS: dict[str, frozenset[Action]] = {
     "viewer": frozenset({Action.RETRIEVE, Action.STATUS}),
     "editor": frozenset({Action.RETRIEVE, Action.STATUS, Action.INGEST, Action.DELETE}),
-    "admin": frozenset(Action),
+    "admin": frozenset(Action) - {Action.ADMIN_LIFECYCLE},
 }
 ROLE_VISIBILITY: dict[str, tuple[str, ...] | None] = {
     "viewer": ("public",),
@@ -137,10 +137,11 @@ class TenantRoleAccessPolicy(AccessPolicyABC):
     * The row filter restricts what a role sees by the documents' ``visibility`` metadata
       (``ROLE_VISIBILITY``); admins see everything. Documents without ``visibility`` are
       therefore visible to admins only - set it at ingestion.
-    * ``service_principals`` (e.g. a lifecycle worker) are allowed everything.
+    * ``service_principals`` may act in every scope. Global maintenance is not granted
+      by this policy, even to a tenant admin or service principal.
 
     Args:
-        service_principals: Principals with unrestricted access.
+        service_principals: Principals with unrestricted access to scoped operations.
         allow_anonymous: Treat ``principal=None`` as a viewer of every tenant (default deny).
     """
 

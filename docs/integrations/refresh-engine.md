@@ -21,7 +21,10 @@ processed concurrently, and how failed work is retried:
 | `poll_interval` | Interval between background indexing rounds. |
 
 A round runs on the scheduler's tick, after a write (`ingest`, `delete`), or
-when you call `engine.run_lifecycle_once(LifecycleRoundRequest(scope=scope))`. See
+when you call `engine.run_lifecycle_once(LifecycleRoundRequest(scope=scope, principal=principal))`.
+Manual scoped rounds discover work only in the authorized scope. Overlapping
+rounds queue instead of merging, so each caller receives its own results.
+For explicitly authorized global rounds, see
 [Generations and coverage](../guide/concepts/lifecycle.md).
 
 ## Collect metrics

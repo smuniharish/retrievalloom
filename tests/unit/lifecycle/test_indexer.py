@@ -891,6 +891,7 @@ async def test_reconcile_waits_for_the_unit_lock(store: SQLiteMetadataStore) -> 
         await asyncio.sleep(0.01)
         assert not task.done()
     await task
+    assert not h.indexer._locks
 
 
 async def test_reconcile_keeps_a_generation_registered_meanwhile(

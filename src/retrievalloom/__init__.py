@@ -63,6 +63,7 @@ from retrievalloom.domain.reports import (
 from retrievalloom.domain.requests import (
     BackfillRequest,
     DeleteRequest,
+    GlobalLifecycleRoundRequest,
     IngestionRequest,
     LifecycleRoundRequest,
     PurgeRequest,
@@ -149,6 +150,7 @@ __all__ = [
     "FilterExpression",
     "FusionConfig",
     "FuzzyConfig",
+    "GlobalLifecycleRoundRequest",
     "GraphChannelConfig",
     "GraphDirection",
     "GraphEntityInput",

@@ -25,8 +25,11 @@ wait for one indexing round of their scope, up to `index_wait_timeout`
 (120 s). The documents are searchable when the call returns, in either mode.
 
 A foreground engine that shares a store with other engines must call
-`await engine.run_lifecycle_once(LifecycleRoundRequest())` at least every `instance_ttl` (120 s).
-The round renews its registration and indexes documents other engines wrote.
+`await engine.run_global_lifecycle_once(GlobalLifecycleRoundRequest(principal=operator))`
+more frequently than `instance_ttl`. The access policy must explicitly grant
+`Action.ADMIN_LIFECYCLE` to that operator through `authorize_global`. Only
+global rounds renew the registration. Use a scoped request for tenant calls;
+it requires `Action.LIFECYCLE_ROUND` and cannot maintain other scopes.
 
 ## Start without partial results
 

@@ -35,7 +35,7 @@ reused without re-ingesting their data.
 By default, in-memory rebuilds may continue in the background after startup.
 Requests made before a method is ready include `index_missing` warnings. Set
 `LifecycleConfig.wait_for_rebuild=True` to wait for readiness, bounded by
-`rebuild_timeout`, or call `run_lifecycle_once()` when the application
+`rebuild_timeout`, or call `run_lifecycle_once(LifecycleRoundRequest(scope=scope))` when the application
 controls scheduling.
 
 The [benchmark results](../../benchmarks.md#memory-and-restart-time) include

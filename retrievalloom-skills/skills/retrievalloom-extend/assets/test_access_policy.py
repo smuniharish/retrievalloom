@@ -15,6 +15,7 @@ from access_policy_template import TeamAccessPolicy
 
 from retrievalloom import (
     AccessDeniedError,
+    BackfillRequest,
     Components,
     DeleteRequest,
     DocumentInput,
@@ -23,11 +24,13 @@ from retrievalloom import (
     Eq,
     IngestionRequest,
     LifecycleConfig,
+    LifecycleRoundRequest,
     PurgeRequest,
     RerankingConfig,
     RetrievalConfig,
     RetrievalRequest,
     Scope,
+    TaskWaitRequest,
     TextRepresentation,
     create_retrieval_engine,
 )
@@ -107,6 +110,14 @@ async def test_read_only_principal_cannot_write(engine: RetrievalEngine) -> None
         await engine.delete(DeleteRequest(document_ids=["vpn"], scope=ACME, principal="bob"))
     with pytest.raises(AccessDeniedError):
         await engine.purge(PurgeRequest(document_ids=["vpn"], scope=ACME, principal="bob"))
+
+
+async def test_read_only_principal_cannot_drive_lifecycle_work(engine: RetrievalEngine) -> None:
+    ref = await engine.backfill(BackfillRequest(scope=ACME, principal="alice"))
+    with pytest.raises(AccessDeniedError):
+        await engine.wait_for(TaskWaitRequest(task=ref, principal="bob"))
+    with pytest.raises(AccessDeniedError):
+        await engine.run_lifecycle_once(LifecycleRoundRequest(scope=ACME, principal="bob"))
 
 
 async def test_other_tenants_and_anonymous_callers_are_denied(engine: RetrievalEngine) -> None:

@@ -62,11 +62,17 @@ example after you switch the embedding model.
 terminal: `succeeded`, `failed` or `cancelled`. A failed task is returned, not
 raised: check `result.state` and `result.error`.
 
+- When using a custom access policy, pass the caller's authenticated identity
+  as `TaskWaitRequest.principal`. The policy checks `Action.WAIT` against the
+  task's persisted scope. An authorized caller receives `LifecycleError` for
+  unknown or mismatched references; a caller denied for that scope receives
+  `AccessDeniedError` whether or not the task exists there.
 - With the background scheduler, `wait_for` polls the task.
 - Without it (`LifecycleConfig(background=False)`), `wait_for` runs lifecycle
   rounds for the task's scope itself.
-- If `timeout` elapses first, it raises `OperationTimeoutError`. The task
-  keeps running.
+- If `timeout` elapses first, it raises `OperationTimeoutError`. Timing out or
+  cancelling the wait does not cancel the stored task; a later round can
+  continue it.
 
 Within one round, [refresh-engine](../../integrations/refresh-engine.md)
 retries a failing unit up to `LifecycleConfig.max_attempts` times. A task

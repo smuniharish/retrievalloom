@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from dataclasses import dataclass
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from refresh_engine import (
     AsyncScheduler,
     DiscoveryResult,
+    OverlapPolicy,
     RefreshConfig,
     RefreshEngine,
     RefreshEngineConfig,
@@ -29,6 +30,7 @@ from resourcera import WorkloadProfile, WorkloadRequirements
 
 from retrievalloom.config import EngineLimits
 from retrievalloom.domain.hashing import random_id
+from retrievalloom.domain.inputs import Scope
 from retrievalloom.domain.records import (
     CoverageState,
     ErrorInfo,
@@ -57,7 +59,6 @@ if TYPE_CHECKING:
 
     from retrievalloom.config import LifecycleConfig
     from retrievalloom.domain.base import Clock
-    from retrievalloom.domain.inputs import Scope
     from retrievalloom.lifecycle.indexer import UnitIndexer
     from retrievalloom.lifecycle.purge import DocumentEraser
     from retrievalloom.lifecycle.units import IndexUnit
@@ -72,15 +73,10 @@ RETRYABLE = (
 )
 _TERMINAL = {TaskState.SUCCEEDED, TaskState.FAILED, TaskState.CANCELLED}
 _STATE_NAMESPACE = "lifecycle"
+_ROUND_SCOPE: ContextVar[Scope | None] = ContextVar("lifecycle_round_scope", default=None)
 # Automatic lifecycle concurrency: index units mix CPU (tokenising, encoding) and I/O.
 LIFECYCLE_FLOOR = 4
 LIFECYCLE_REQUIREMENTS = WorkloadRequirements(cpu=0.5, memory="64MB", profile=WorkloadProfile.MIXED)  # type: ignore[arg-type]
-
-
-@dataclass(frozen=True, slots=True)
-class _Target:
-    scope: Scope
-    unit: IndexUnit
 
 
 def resource_id(scope: Scope, unit: IndexUnit) -> str:
@@ -98,7 +94,10 @@ class _UnitSource(ResourceSource):
         return DiscoveryResult(self._coordinator.discover_targets(), complete=False)
 
     async def snapshot(self, resource: Resource, /) -> ResourceSnapshot:
-        return ResourceSnapshot(resource.resource_id, metadata=dict(resource.metadata))
+        return ResourceSnapshot(
+            resource.resource_id,
+            metadata={"scope": resource.metadata["scope"], "unit": resource.metadata["unit"]},
+        )
 
 
 class _UnitOperation(RefreshOperation):
@@ -108,7 +107,7 @@ class _UnitOperation(RefreshOperation):
         self._coordinator = coordinator
 
     async def __call__(self, context: RefreshOperationContext, /) -> None:
-        await self._coordinator.process(context.resource.resource_id)
+        await self._coordinator.process(context.resource)
 
 
 class LifecycleCoordinator:
@@ -148,7 +147,6 @@ class LifecycleCoordinator:
         self._started_at = clock()
         self._housekept_at = datetime.min.replace(tzinfo=UTC)
         self._retried_at = datetime.min.replace(tzinfo=UTC)
-        self._targets: dict[str, _Target] = {}
         self._scheduler: AsyncScheduler | None = None
         self._kicked: asyncio.Task[None] | None = None
         self._refresh = RefreshEngine(
@@ -157,6 +155,8 @@ class LifecycleCoordinator:
                 operation=_UnitOperation(self),
                 store=MetadataStateStore(store, _STATE_NAMESPACE),
                 config=RefreshConfig(
+                    # A coalesced round could expose another caller's executions or warnings.
+                    overlap_policy=OverlapPolicy.QUEUE,
                     # refresh-engine schedules up to the ceiling; the limiter admits units.
                     max_concurrency=self._limiter.maximum,
                     retry=RetryConfig(
@@ -184,31 +184,40 @@ class LifecycleCoordinator:
 
     # refresh-engine callbacks -----------------------------------------------------------
     async def discover_targets(self) -> AsyncIterator[Resource]:
-        """Yield every (scope, unit) that needs work."""
-        async with self._store.transaction(write=False) as transaction:
-            scopes = await transaction.list_scopes()
+        """Yield the lagging units within the current refresh's scope."""
+        selected = _ROUND_SCOPE.get()
+        async with self._store.transaction(selected, write=False) as transaction:
+            if selected is None:
+                scopes = await transaction.list_scopes()
+            else:
+                scope = await transaction.get_scope(selected.key)
+                scopes = () if scope is None else (scope,)
         for scope in scopes:
             for unit in self._units:
                 if await self._indexer.needs_work(scope, unit):
-                    rid = resource_id(scope, unit)
-                    self._targets[rid] = _Target(scope, unit)
-                    yield Resource(rid, metadata={"scope": scope.key, "unit": unit.name})
+                    yield Resource(
+                        resource_id(scope, unit),
+                        metadata={
+                            "scope": scope.key,
+                            "scope_fields": scope.model_dump(),
+                            "unit": unit.name,
+                        },
+                    )
 
-    async def process(self, rid: str) -> None:
+    async def process(self, resource: Resource) -> None:
         """Index one discovered target."""
-        target = self._targets.get(rid)
-        if target is None:
-            raise LifecycleError("unknown lifecycle resource", details={"resource_id": rid})
+        scope = Scope.model_validate(resource.metadata["scope_fields"])
+        unit = self.unit(resource.metadata["unit"])
         async with self._limiter.slot():
             try:
                 # The deadline starts once a permit is held, so queueing never times out.
                 async with asyncio.timeout(self._config.unit_timeout):
-                    await self._indexer.run(target.scope, target.unit)
+                    await self._indexer.run(scope, unit)
             except TimeoutError as exc:
                 self._limiter.signal_overload("indexing timed out")
                 raise OperationTimeoutError(
                     "index unit round timed out",
-                    details={"unit": target.unit.name, "timeout": self._config.unit_timeout},
+                    details={"unit": unit.name, "timeout": self._config.unit_timeout},
                 ) from exc
             except (BackendTimeoutError, BackendUnavailableError, OperationTimeoutError) as exc:
                 self._limiter.signal_overload(f"indexing raised {type(exc).__name__}")
@@ -221,16 +230,20 @@ class LifecycleCoordinator:
         The round first evicts objects other engines purged from this engine's
         engine-local units; a failed eviction is logged and retried next round.
         """
-        await self._evict_purged()
-        if scope is None:
-            result = await self._refresh.refresh(RefreshRequest(mode=RefreshMode.FULL))
-        else:
-            result = await self._refresh.refresh(
-                RefreshRequest(
-                    mode=RefreshMode.TARGETED,
-                    resource_ids=frozenset(resource_id(scope, unit) for unit in self._units),
-                )
+        await self._evict_purged(scope)
+        request = (
+            RefreshRequest(mode=RefreshMode.FULL)
+            if scope is None
+            else RefreshRequest(
+                mode=RefreshMode.TARGETED,
+                resource_ids=frozenset(resource_id(scope, unit) for unit in self._units),
             )
+        )
+        token = _ROUND_SCOPE.set(scope)
+        try:
+            result = await self._refresh.refresh(request)
+        finally:
+            _ROUND_SCOPE.reset(token)
         await self._settle_tasks(scope, result)
         if result.errors:
             self._logger.warning(
@@ -240,53 +253,63 @@ class LifecycleCoordinator:
             )
         return result
 
-    async def maintain(self, *, housekeeping: bool = True) -> None:
-        """Heartbeat this instance, reconcile generations and (optionally) housekeep."""
+    async def maintain(self, scope: Scope | None = None, *, housekeeping: bool = True) -> None:
+        """Reconcile and clean the selected scope; only global rounds manage instances."""
         now = self._clock()
-        async with self._store.transaction(write=True) as transaction:
-            await transaction.heartbeat_instance(
-                self._instance_id,
-                self._engine_id,
-                started_at=self._started_at,
-                expires_at=now + timedelta(seconds=self._config.instance_ttl),
-            )
-            expired = [
-                instance
-                for instance in await transaction.expired_instances(now=now)
-                if instance != self._instance_id
-            ]
-            await transaction.purge_expired_leases(now=now)
-            scopes = await transaction.list_scopes()
-        for scope in scopes:
+        expired: list[str] = []
+        async with self._store.transaction(scope, write=True) as transaction:
+            if scope is None:
+                await transaction.heartbeat_instance(
+                    self._instance_id,
+                    self._engine_id,
+                    started_at=self._started_at,
+                    expires_at=now + timedelta(seconds=self._config.instance_ttl),
+                )
+                expired = [
+                    instance
+                    for instance in await transaction.expired_instances(now=now)
+                    if instance != self._instance_id
+                ]
+                scopes = await transaction.list_scopes()
+                await transaction.purge_expired_leases(now=now)
+            else:
+                registered = await transaction.get_scope(scope.key)
+                if registered is None:
+                    return
+                await transaction.purge_scoped_expired_leases(registered.key, now=now)
+                scopes = (registered,)
+        for selected in scopes:
             for unit in self._units:
-                await self._indexer.reconcile(scope, unit)
-        await self._retry_failed(scopes, now)
+                await self._indexer.reconcile(selected, unit)
+        retry_after = self._config.retry_failed_after
+        if retry_after is not None and (
+            scope is not None or now - self._retried_at >= timedelta(seconds=retry_after / 2)
+        ):
+            await self._retry_failed(scopes, now, retry_after)
+            if scope is None:
+                self._retried_at = now
         for instance in expired:
             async with self._store.transaction(write=True) as transaction:
                 await transaction.purge_instance(instance)
             self._logger.info("engine_instance_purged", instance_id=instance)
         if not housekeeping:
             return
-        self._housekept_at = now
-        for scope in scopes:
-            await self.housekeep(scope)
+        for selected in scopes:
+            await self.housekeep(selected)
+        if scope is None:
+            self._housekept_at = now
 
-    async def _retry_failed(self, scopes: Sequence[Scope], now: datetime) -> None:
+    async def _retry_failed(self, scopes: Sequence[Scope], now: datetime, initial: float) -> None:
         """Queue failed coverage again whose retryable error has outlived its backoff.
 
         Coverage fails after ``max_attempts`` attempts; when the last error is retryable
         (a backend outage, a timeout) the row is set pending again once
         ``retry_failed_after * 2 ** (attempts - max_attempts)`` seconds (at most
         ``retry_failed_max_delay``) have passed since it failed. ``attempts`` is kept,
-        so every further failure doubles the delay; a backfill resets it. The sweep
-        runs at most every ``retry_failed_after / 2`` seconds and is idempotent, so
-        engines sharing the store may run it concurrently.
+        so every further failure doubles the delay; a backfill resets it.
+        Global maintenance throttles sweeps; scoped rounds independently check their
+        own rows. The sweep is idempotent across engines sharing the store.
         """
-        config = self._config
-        initial = config.retry_failed_after
-        if initial is None or now - self._retried_at < timedelta(seconds=initial / 2):
-            return
-        self._retried_at = now
         for scope in scopes:
             for unit in self._units:
                 requeued = await self._requeue_failed(scope, unit, now, initial)
@@ -397,11 +420,11 @@ class LifecycleCoordinator:
                 purge_log=purge_log,
             )
 
-    async def _evict_purged(self) -> None:
+    async def _evict_purged(self, scope: Scope | None) -> None:
         if self._eraser is None:
             return
         try:
-            await self._eraser.evict_purged()
+            await self._eraser.evict_purged(scope)
         except Exception as exc:
             self._logger.error("purge_eviction_failed", error_type=type(exc).__name__)
 
@@ -468,13 +491,13 @@ class LifecycleCoordinator:
             await transaction.purge_instance(self._instance_id)
         self._logger.info("engine_instance_deregistered", instance_id=self._instance_id)
 
-    def kick(self, scope: Scope | None = None) -> None:
-        """Start a prompt background round (no-op without background scheduling)."""
+    def kick(self, scope: Scope) -> None:
+        """Start a prompt scoped round (no-op without background scheduling)."""
         if self._scheduler is None or self._kicked is not None:
             return
         self._kicked = asyncio.create_task(self._kick_round(scope))
 
-    async def _kick_round(self, scope: Scope | None) -> None:
+    async def _kick_round(self, scope: Scope) -> None:
         try:
             await self.run_once(scope)
         except Exception as exc:
@@ -515,7 +538,7 @@ class LifecycleCoordinator:
             kind=kind.value,
             units=[unit.name for unit in units],
         )
-        self.kick()
+        self.kick(scope)
         return LifecycleTaskRef(task_id=task.task_id, scope=scope, kind=kind)
 
     async def _reset_failed(self, transaction: Any, scope: Scope, unit: IndexUnit) -> None:
@@ -544,7 +567,11 @@ class LifecycleCoordinator:
                 scope_key=None if scope is None else scope.key,
                 states=(TaskState.QUEUED, TaskState.RUNNING),
             )
-            scopes = {item.key: item for item in await transaction.list_scopes()}
+            scopes = (
+                {item.key: item for item in await transaction.list_scopes()}
+                if scope is None
+                else {scope.key: scope}
+            )
         for task in tasks:
             task_scope = scopes.get(task.scope_key)
             if task_scope is None:
@@ -623,31 +650,25 @@ class LifecycleCoordinator:
             details={"units": list(task_units(task))},
         )
 
-    async def wait_for(
-        self,
-        ref: LifecycleTaskRef,
-        *,
-        timeout: float | None,  # noqa: ASYNC109 - public API bound documented in the plan
-    ) -> LifecycleTaskResult:
-        """Wait until a task is terminal, running rounds itself without a background scheduler.
+    async def resolve_task_scope(self, ref: LifecycleTaskRef) -> Scope | None:
+        """Resolve the persisted scope of a matching task reference without returning its state."""
+        async with self._store.transaction(write=False) as transaction:
+            task = await transaction.get_task(ref.task_id)
+            if task is None or task.scope_key != ref.scope.key or task.kind != ref.kind:
+                return None
+            scope = await transaction.get_scope(task.scope_key)
+            return scope if scope == ref.scope else None
 
-        Raises:
-            OperationTimeoutError: When ``timeout`` elapses first.
-        """
-        try:
-            async with asyncio.timeout(timeout):
-                while True:
-                    result = await self.task_result(ref.task_id, ref.scope)
-                    if result.state in _TERMINAL:
-                        return result
-                    if self.background:
-                        await asyncio.sleep(min(self._config.poll_interval, 0.25))
-                    else:
-                        await self.run_once(ref.scope)
-        except TimeoutError as exc:
-            raise OperationTimeoutError(
-                "lifecycle task did not finish in time", details={"task_id": ref.task_id}
-            ) from exc
+    async def wait_for(self, task_id: str, scope: Scope) -> LifecycleTaskResult:
+        """Wait for an authorized task, driving only its scope without a scheduler."""
+        while True:
+            result = await self.task_result(task_id, scope)
+            if result.state in _TERMINAL:
+                return result
+            if self.background:
+                await asyncio.sleep(min(self._config.poll_interval, 0.25))
+            else:
+                await self.run_once(scope)
 
 
 __all__ = ["RETRYABLE", "LifecycleCoordinator", "resource_id"]

@@ -14,11 +14,10 @@ if TYPE_CHECKING:
 
 
 class AllowAllAccessPolicy(AccessPolicyABC):
-    """Allows every operation and adds no row filter.
+    """Allows scoped operations and adds no row filter; denies administrative operations.
 
-    This is **not** a security control. Scope isolation still holds, but any caller that
-    can reach the engine may use any scope. Supply your own ``AccessPolicyABC`` to enforce
-    authorisation.
+    This is **not** a tenant authorization control: any caller that can reach the engine
+    may use any scope. Supply your own ``AccessPolicyABC`` to enforce authorization.
     """
 
     _INFO = make_info(component="access_policy", implementation="allow_all", version="1")

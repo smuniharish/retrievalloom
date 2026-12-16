@@ -213,21 +213,6 @@ class SQLAlchemyMetadataStore(DocumentMetadataStoreABC):
     def transaction(self, scope: Scope | None = None, *, write: bool) -> SQLAlchemyTransaction:
         """Open a transaction bound to ``scope`` (if given)."""
 
-    async def _lookup_scope(self, connection: AsyncConnection, scope_key: str) -> Scope:
-        scope = self._scopes.get(scope_key)
-        if scope is not None:
-            return scope
-        row = (
-            await _settled(
-                connection.execute(sa.select(t.scopes).where(t.scopes.c.scope_key == scope_key))
-            )
-        ).first()
-        if row is None:
-            raise TenantIsolationError("unknown scope key", details={"scope_key": scope_key})
-        scope = Scope(tenant_id=row.tenant_id, namespace=row.namespace, collection=row.collection)
-        self._scopes[scope_key] = scope
-        return scope
-
     # dialect hooks ---------------------------------------------------------------------
     @abstractmethod
     def _maintenance(self) -> AbstractAsyncContextManager[AsyncConnection]:
@@ -272,6 +257,7 @@ class SQLAlchemyTransaction(MetadataTransactionABC):
         self._write = write
         self._connection: AsyncConnection | None = None
         self._lock: asyncio.Lock | None = None
+        self._scopes_to_cache: dict[str, Scope] = {}
         # Scope keys whose snapshot token this transaction replaces on commit; ``None``
         # in the set stands for every scope.
         self._touched: set[str | None] = set()
@@ -328,6 +314,7 @@ class SQLAlchemyTransaction(MetadataTransactionABC):
                         try:
                             await self._replace_snapshot_tokens(connection)
                             await _settled(connection.commit())
+                            self._store._scopes.update(self._scopes_to_cache)
                         except (SQLAlchemyError, OSError) as error:
                             self._store._reraise(error)
                     else:
@@ -335,6 +322,7 @@ class SQLAlchemyTransaction(MetadataTransactionABC):
                 finally:
                     await _settled(connection.close())
         finally:
+            self._scopes_to_cache.clear()
             self._unlock()
 
     def _unlock(self) -> None:
@@ -396,7 +384,13 @@ class SQLAlchemyTransaction(MetadataTransactionABC):
             self._store._reraise(exc)
 
     async def _scope_of(self, scope_key: str) -> Scope:
-        return await self._store._lookup_scope(self._conn, scope_key)
+        scope = self._scopes_to_cache.get(scope_key) or self._store._scopes.get(scope_key)
+        if scope is None:
+            scope = await self.get_scope(scope_key)
+            if scope is None:
+                raise TenantIsolationError("unknown scope key", details={"scope_key": scope_key})
+            self._scopes_to_cache[scope_key] = scope
+        return scope
 
     async def _cas(
         self,
@@ -426,14 +420,10 @@ class SQLAlchemyTransaction(MetadataTransactionABC):
         """Register ``scope``."""
         self._guard(scope.key)
         self._require_write()
-        if scope.key in self._store._scopes:
+        if scope.key in self._scopes_to_cache or scope.key in self._store._scopes:
             return
-        exists = (
-            await self._exec(
-                sa.select(t.scopes.c.scope_key).where(t.scopes.c.scope_key == scope.key)
-            )
-        ).first()
-        if exists is None:
+        registered = await self.get_scope(scope.key)
+        if registered is None:
             await self._exec(
                 sa.insert(t.scopes).values(
                     scope_key=scope.key,
@@ -442,7 +432,8 @@ class SQLAlchemyTransaction(MetadataTransactionABC):
                     collection=scope.collection,
                 )
             )
-        self._store._scopes[scope.key] = scope
+            registered = scope
+        self._scopes_to_cache[scope.key] = registered
 
     async def list_scopes(self) -> Sequence[Scope]:
         """Every registered scope."""
@@ -451,6 +442,15 @@ class SQLAlchemyTransaction(MetadataTransactionABC):
             Scope(tenant_id=row.tenant_id, namespace=row.namespace, collection=row.collection)
             for row in rows
         ]
+
+    async def get_scope(self, scope_key: str) -> Scope | None:
+        """Load the registered scope without relying on the caller's scope fields."""
+        self._guard(scope_key)
+        table = t.scopes
+        row = (await self._exec(sa.select(table).where(table.c.scope_key == scope_key))).first()
+        if row is None:
+            return None
+        return Scope(tenant_id=row.tenant_id, namespace=row.namespace, collection=row.collection)
 
     # commit sequence --------------------------------------------------------------
     async def next_commit_seq(self) -> int:
@@ -2114,9 +2114,29 @@ class SQLAlchemyTransaction(MetadataTransactionABC):
 
     async def purge_expired_leases(self, *, now: datetime) -> int:
         """Delete expired leases."""
+        return await self._purge_expired_leases(
+            self._scope.key if self._scope is not None else None, now=now
+        )
+
+    async def purge_scoped_expired_leases(self, scope_key: str, *, now: datetime) -> int:
+        """Delete expired leases only for generations of the given scope."""
+        self._guard(scope_key)
+        return await self._purge_expired_leases(scope_key, now=now)
+
+    async def _purge_expired_leases(self, scope_key: str | None, *, now: datetime) -> int:
         self._require_write()
         table = t.reader_leases
-        result = await self._exec(sa.delete(table).where(table.c.expires_at <= now))
+        query = sa.delete(table).where(table.c.expires_at <= now)
+        if scope_key is not None:
+            generations = t.generations
+            query = query.where(
+                table.c.generation_id.in_(
+                    sa.select(generations.c.generation_id).where(
+                        generations.c.scope_key == scope_key
+                    )
+                )
+            )
+        result = await self._exec(query)
         return int(result.rowcount)
 
     async def heartbeat_instance(

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from retrievalloom import Scope
 from retrievalloom.domain.base import utc_now
 from retrievalloom.domain.records import (
     CoverageState,
@@ -15,8 +16,8 @@ from retrievalloom.domain.records import (
     ObjectKind,
     ObjectState,
 )
-from retrievalloom.errors import LifecycleError, TenantIsolationError
-from retrievalloom.storage.base import StoredRefreshState, UnitKey
+from retrievalloom.errors import ConfigurationError, LifecycleError, TenantIsolationError
+from retrievalloom.storage.base import MetadataTransactionABC, StoredRefreshState, UnitKey
 from tests.unit.storage.factories import (
     OTHER,
     SCOPE,
@@ -42,6 +43,7 @@ NOW = utc_now()
 # Every scope-bound operation, addressed at OTHER from a transaction bound to SCOPE.
 CROSS_SCOPE: dict[str, Call] = {
     "ensure_scope": lambda tx: tx.ensure_scope(OTHER),
+    "get_scope": lambda tx: tx.get_scope(OTHER.key),
     "get_document": lambda tx: tx.get_document(OTHER, "doc-1"),
     "get_documents_by_uid": lambda tx: tx.get_documents_by_uid(OTHER.key, [FOREIGN_UID]),
     "put_document": lambda tx: tx.put_document(document(OTHER, "d"), expected_revision=None),
@@ -115,6 +117,7 @@ CROSS_SCOPE: dict[str, Call] = {
     "list_pointers": lambda tx: tx.list_pointers(OTHER.key, [""]),
     "put_task": lambda tx: tx.put_task(task(OTHER), expected_revision=None),
     "list_tasks": lambda tx: tx.list_tasks(scope_key=OTHER.key),
+    "purge_scoped_expired_leases": lambda tx: tx.purge_scoped_expired_leases(OTHER.key, now=NOW),
     "purge_documents": lambda tx: tx.purge_documents(OTHER.key, {}, purged_at=NOW),
     "list_purge_log": lambda tx: tx.list_purge_log(OTHER.key, after_seq=0),
     "prune_purge_log": lambda tx: tx.prune_purge_log(OTHER.key, before=NOW),
@@ -152,6 +155,26 @@ async def test_rows_of_other_scope_are_not_loadable_by_id(store: SQLiteMetadataS
     async with store.transaction(OTHER, write=False) as tx:
         assert await tx.get_generation(foreign_generation.generation_id) is not None
         assert await tx.get_task(foreign_task.task_id) is not None
+
+
+async def test_registered_scope_lookup_returns_persisted_identity(
+    store: SQLiteMetadataStore,
+) -> None:
+    missing = Scope(tenant_id="not-registered")
+    async with store.transaction(write=False) as tx:
+        assert await tx.get_scope(SCOPE.key) == SCOPE
+        assert await tx.get_scope(missing.key) is None
+        assert await MetadataTransactionABC.get_scope(tx, SCOPE.key) == SCOPE
+        assert await MetadataTransactionABC.get_scope(tx, missing.key) is None
+
+
+async def test_legacy_store_cannot_fall_back_to_global_lease_cleanup(
+    store: SQLiteMetadataStore,
+) -> None:
+    async with store.transaction(SCOPE, write=True) as tx:
+        with pytest.raises(ConfigurationError, match="does not support scoped reader lease"):
+            await MetadataTransactionABC.purge_scoped_expired_leases(tx, SCOPE.key, now=NOW)
+        assert await tx.purge_expired_leases(now=NOW) == 0
 
 
 async def test_mixed_scope_batches_are_rejected_atomically(store: SQLiteMetadataStore) -> None:
@@ -205,6 +228,7 @@ WRITES: dict[str, Call] = {
     "put_reader_lease": lambda tx: tx.put_reader_lease("g", "e", **LEASE_TIMES),
     "delete_reader_lease": lambda tx: tx.delete_reader_lease("g", "e"),
     "purge_expired_leases": lambda tx: tx.purge_expired_leases(now=NOW),
+    "purge_scoped_expired_leases": lambda tx: tx.purge_scoped_expired_leases(SCOPE.key, now=NOW),
     "heartbeat_instance": lambda tx: tx.heartbeat_instance(
         "i", "e", started_at=NOW, expires_at=NOW
     ),

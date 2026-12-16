@@ -580,8 +580,10 @@ async def test_eviction_pages_through_the_log(store: SQLiteMetadataStore) -> Non
     assert await follower.evict_purged() == 0  # the first call only starts following
     await a.eraser.purge(["d0", "d1", "d2"], SCOPE)
     await a.eraser.purge(["d0"], OTHER)
-    assert await follower.evict_purged() == 4
+    assert await follower.evict_purged(SCOPE) == 3
     assert texts(b) == set()
+    assert set(items(b, b.unit, OTHER).values()) == {"other scope"}
+    assert await follower.evict_purged() == 1
     assert items(b, b.unit, OTHER) == {}
 
 
@@ -632,7 +634,7 @@ async def test_eviction_failure_is_logged_and_the_round_continues(
     h = harness(store)
     await h.ingestion.ingest([text_doc("d1", "alpha")], SCOPE)
 
-    async def broken() -> None:
+    async def broken(scope: Scope | None) -> None:
         raise RuntimeError("db gone")
 
     monkeypatch.setattr(h.eraser, "evict_purged", broken)

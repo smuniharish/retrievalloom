@@ -31,6 +31,7 @@ def test_scope_defaults_and_key() -> None:
     assert scope.key == Scope(tenant_id="t1", namespace="default", collection="default").key
     assert scope.key != Scope(tenant_id="t1", namespace="other").key
     assert scope.key != Scope(tenant_id="t2").key
+    assert scope.model_copy(update={"tenant_id": "t2"}).key == Scope(tenant_id="t2").key
     assert scope.key.startswith("sk_")
     # the key is length-prefixed, so shifting characters between parts changes it
     assert Scope(tenant_id="ab", namespace="c").key != Scope(tenant_id="a", namespace="bc").key

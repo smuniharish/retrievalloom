@@ -21,13 +21,20 @@ your deployment must still decide, and how stored data is erased.
 - **Parameterized queries.** SQL is built with SQLAlchemy expressions, and graph
   (Cypher) queries pass values as bound parameters. The only interpolated
   values are validated integers and enumerations.
-- **Access policy hook.** Every engine operation (`ingest`, `retrieve`,
-  `delete`, `purge`, `backfill`, `rebuild`, `status`) is first authorized by the
-  configured `AccessPolicyABC` (`purge` uses the `delete` action). A denial
-  raises `AccessDeniedError`. The
+- **Access policy hook.** The configured `AccessPolicyABC` authorizes tenant
+  operations, including task waits and scoped maintenance, before they return
+  protected results or do work. `purge` uses the `delete` action. A denial
+  raises `AccessDeniedError`. Task waits check the persisted scope and kind
+  against the reference; possessing a task reference does not grant access. The
   policy's `row_filter` is combined with the request's own filters before
   retrieval, and it is part of the result cache key, so principals with
   different row filters never share cached results.
+- **Administrative maintenance is separate.** Only
+  `run_global_lifecycle_once(GlobalLifecycleRoundRequest(principal=...))` requests
+  a manual round across all scopes. It uses `Action.ADMIN_LIFECYCLE`, which
+  `AccessPolicyABC.authorize_global` denies unless the policy explicitly allows
+  it. Opening, closing, and background scheduling are trusted engine-owner
+  operations, not interfaces to expose to tenants.
 - **No content in logs by default.** Structured logs carry identifiers, counts,
   states, and exception *types*, not document text or queries. Query text is
   logged only when you set `log_content=True`.
@@ -94,9 +101,9 @@ of other engines as follows:
 - With `background=True` (the default), within about `poll_interval`
   (default 2 s) plus the duration of the current lifecycle round. Eviction
   waits for an index build of the same unit to finish.
-- With `background=False`, at the engine's next lifecycle call: its own
-  `ingest`, `delete` or `purge` (unless `index_wait="none"`), `wait_for`, or
-  `run_lifecycle_once()`. Call `run_lifecycle_once()` periodically.
+- With `background=False`, at the engine's next indexing round for the scope.
+  A foreground task wait can drive its own scope; manual scoped or authorized
+  global rounds can process updates even when no requests arrive.
 - An engine that misses entries because they were pruned before it applied
   them (it ran no round for `purge_log_retention`) rebuilds its in-memory
   indexes of the scope from the metadata store instead.

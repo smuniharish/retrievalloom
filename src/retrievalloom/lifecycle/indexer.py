@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import weakref
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -227,7 +228,9 @@ class UnitIndexer:
         self._logger = logger
         self._readers = readers
         self._derive_graph = derive_graph
-        self._locks: dict[tuple[str, str], asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._locks: weakref.WeakValueDictionary[tuple[str, str, str | None], asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
 
     # inspection -----------------------------------------------------------------------
     async def needs_work(self, scope: Scope, unit: IndexUnit) -> bool:
@@ -270,7 +273,11 @@ class UnitIndexer:
 
     def lock(self, scope: Scope, unit: IndexUnit) -> asyncio.Lock:
         """The in-process lock serialising work on ``unit`` in ``scope``."""
-        return self._locks[(scope.key, f"{unit.name}:{unit.instance}")]
+        key = (scope.key, unit.name, unit.instance)
+        lock = self._locks.get(key)
+        if lock is None:
+            lock = self._locks[key] = asyncio.Lock()
+        return lock
 
     # run ------------------------------------------------------------------------------
     async def run(self, scope: Scope, unit: IndexUnit) -> None:
@@ -738,7 +745,9 @@ class UnitIndexer:
                         generation.model_copy(
                             update={
                                 "state": GenerationState.FAILED,
-                                "stats": {"error": _error(exc).model_dump(mode="json")},
+                                "stats": {
+                                    "error": ErrorInfo.from_exception(exc).model_dump(mode="json")
+                                },
                             }
                         ),
                         expected_revision=generation.row_revision,
@@ -867,7 +876,7 @@ class UnitIndexer:
                     row.model_copy(
                         update={
                             "attempts": row.attempts + 1,
-                            "last_error": _error(exc),
+                            "last_error": ErrorInfo.from_exception(exc),
                             "state": CoverageState.FAILED
                             if row.attempts + 1 >= self._config.max_attempts
                             else row.state,
@@ -989,10 +998,6 @@ def _supporting_versions(obj: DerivedObject) -> list[tuple[str, int]]:
     if obj.document_uid is None or obj.version is None:
         return []
     return [(obj.document_uid, obj.version)]
-
-
-def _error(exc: BaseException) -> ErrorInfo:
-    return ErrorInfo.from_exception(exc)
 
 
 def _purge_log_seq(generation: IndexGeneration) -> int:

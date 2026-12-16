@@ -102,18 +102,27 @@ class TaskWaitRequest(FrozenModel):
     """Wait until ``task`` is terminal, for at most ``timeout`` seconds (unbounded if ``None``)."""
 
     task: LifecycleTaskRef
-    timeout: Annotated[float, Strict(), Field(gt=0)] | None = None
+    timeout: Annotated[float, Strict(), Field(gt=0, allow_inf_nan=False)] | None = None
+    principal: _Id | None = None
 
 
 class LifecycleRoundRequest(FrozenModel):
-    """Run one maintenance and indexing round, for one scope or (``None``) every scope."""
+    """Run maintenance and indexing for exactly one scope."""
 
-    scope: Scope | None = None
+    scope: Scope
+    principal: _Id | None = None
+
+
+class GlobalLifecycleRoundRequest(FrozenModel):
+    """Request a global round as an authenticated administrative principal."""
+
+    principal: _Id
 
 
 __all__ = [
     "BackfillRequest",
     "DeleteRequest",
+    "GlobalLifecycleRoundRequest",
     "IngestionRequest",
     "LifecycleRoundRequest",
     "PurgeRequest",

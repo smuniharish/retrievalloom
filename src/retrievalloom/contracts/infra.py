@@ -41,6 +41,9 @@ class Action(StrEnum):
     BACKFILL = "backfill"
     REBUILD = "rebuild"
     STATUS = "status"
+    WAIT = "wait"
+    LIFECYCLE_ROUND = "lifecycle_round"
+    ADMIN_LIFECYCLE = "admin_lifecycle"
 
 
 class AccessDecision(FrozenModel):
@@ -58,6 +61,14 @@ class AccessPolicyABC(ComponentABC):
         self, principal: str | None, scope: Scope, action: Action
     ) -> AccessDecision:
         """Decide whether ``principal`` may perform ``action`` in ``scope``."""
+
+    async def authorize_global(self, principal: str | None, action: Action) -> AccessDecision:
+        """Decide whether ``principal`` may perform an administrative action across scopes.
+
+        Policies must opt in explicitly. A scoped authorization never grants global access.
+        """
+        del principal, action
+        return AccessDecision(allowed=False, reason="global access is not configured")
 
     @abstractmethod
     async def row_filter(self, principal: str | None, scope: Scope) -> FilterExpression | None:

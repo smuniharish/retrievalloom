@@ -21,6 +21,7 @@ from retrievalloom import (
     Components,
     DeleteRequest,
     DocumentInput,
+    GlobalLifecycleRoundRequest,
     IngestionRequest,
     LifecycleConfig,
     LifecycleRoundRequest,
@@ -32,6 +33,7 @@ from retrievalloom import (
     TaskWaitRequest,
     TextRepresentation,
 )
+from retrievalloom.contracts.infra import AccessDecision, Action
 from retrievalloom.domain.base import utc_now
 from retrievalloom.domain.hashing import random_id
 from retrievalloom.domain.records import (
@@ -49,6 +51,7 @@ from retrievalloom.errors import (
     VersionConflictError,
 )
 from retrievalloom.index.memory import InMemoryGenerationalIndex
+from retrievalloom.infra.access import AllowAllAccessPolicy
 from retrievalloom.storage import schema as tables
 from retrievalloom.storage.base import MigrationPolicy
 from retrievalloom.storage.postgres import PostgresMetadataStore
@@ -398,6 +401,14 @@ def text_doc(document_id: str, text: str) -> DocumentInput:
     return DocumentInput(_id=document_id, representations=(TextRepresentation(text=text),))
 
 
+class PostgresTestPolicy(AllowAllAccessPolicy):
+    async def authorize_global(self, principal: str | None, action: Action) -> AccessDecision:
+        return AccessDecision(
+            allowed=principal == "test-maintainer" and action is Action.ADMIN_LIFECYCLE
+        )
+
+
+GLOBAL_ROUND = GlobalLifecycleRoundRequest(principal="test-maintainer")
 _SUPPLIED: list[PostgresMetadataStore] = []
 
 
@@ -414,7 +425,11 @@ def engine_on(schema: str, **lifecycle: Any) -> RetrievalEngine:
     metadata_store = store(schema)
     _SUPPLIED.append(metadata_store)
     return make_engine(
-        components=Components(metadata_store=metadata_store, embedding=HashEmbedding()),
+        components=Components(
+            metadata_store=metadata_store,
+            embedding=HashEmbedding(),
+            access_policy=PostgresTestPolicy(),
+        ),
         lifecycle=LifecycleConfig(background=False, **lifecycle),
     )
 
@@ -510,14 +525,14 @@ async def test_engines_share_one_store_concurrently(schema: str) -> None:
                     await engine.delete(
                         DeleteRequest(document_ids=[f"e{index}-r{round_}-0"], scope=scope)
                     )
-                await engine.run_lifecycle_once(LifecycleRoundRequest())
+                await engine.run_global_lifecycle_once(GLOBAL_ROUND)
             return versions
 
         results = await asyncio.gather(
             *(work(index, engine) for index, engine in enumerate(engines))
         )
         for engine in engines:
-            await engine.run_lifecycle_once(LifecycleRoundRequest())
+            await engine.run_global_lifecycle_once(GLOBAL_ROUND)
 
         # No lost update: every write of "shared" in SCOPE got its own version.
         shared_versions = sorted(version for versions in results for version in versions[0::2])
@@ -678,7 +693,7 @@ async def test_purge_evicts_from_other_engines_in_memory_indexes(schema: str) ->
                 scope=SCOPE,
             )
         )
-        await foreground.run_lifecycle_once(LifecycleRoundRequest())
+        await foreground.run_lifecycle_once(LifecycleRoundRequest(scope=SCOPE))
 
         async def everyone_serves_secret() -> bool:
             for engine in (purger, foreground, background):
@@ -704,7 +719,7 @@ async def test_purge_evicts_from_other_engines_in_memory_indexes(schema: str) ->
         latency = await eventually(background_evicted, limit=10.0)
         assert latency < 5.0  # one poll interval plus the round, with ample slack
         await foreground.run_lifecycle_once(
-            LifecycleRoundRequest()
+            LifecycleRoundRequest(scope=SCOPE)
         )  # the foreground mode evicts on lifecycle calls
         assert not any(held(foreground, secret_ids).values())
         for engine in (purger, foreground, background):

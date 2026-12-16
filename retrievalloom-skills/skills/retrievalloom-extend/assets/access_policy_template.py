@@ -5,8 +5,10 @@ The engine calls:
 
 - ``authorize(principal, scope, action)`` before ``ingest``, ``delete``,
   ``purge`` (as ``Action.DELETE``), ``retrieve``, ``backfill``, ``rebuild`` and
-  ``status``. A denial raises ``AccessDeniedError`` with the reason in
-  ``details``.
+  ``status``, ``wait_for`` and ``run_lifecycle_once``. A denial raises
+  ``AccessDeniedError`` with the reason in ``details``.
+- ``authorize_global(principal, action)`` before a global round. This policy
+  inherits the default denial; tenant membership never grants that privilege.
 - ``row_filter(principal, scope)`` on every retrieval. The engine combines the
   result with the request's filters using ``And``, so callers cannot widen it.
 
@@ -34,7 +36,16 @@ ROLES: dict[str, tuple[str, str | None]] = {
     "alice": ("acme", None),
     "bob": ("acme", "network"),
 }
-WRITE_ACTIONS = frozenset({Action.INGEST, Action.DELETE, Action.BACKFILL, Action.REBUILD})
+WRITE_ACTIONS = frozenset(
+    {
+        Action.INGEST,
+        Action.DELETE,
+        Action.BACKFILL,
+        Action.REBUILD,
+        Action.WAIT,
+        Action.LIFECYCLE_ROUND,
+    }
+)
 
 
 class TeamAccessPolicy(AccessPolicyABC):

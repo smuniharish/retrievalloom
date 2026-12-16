@@ -9,11 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `LifecycleRoundRequest` now requires a scope. Replace unscoped calls with
+  `run_global_lifecycle_once(GlobalLifecycleRoundRequest(principal=...))` and
+  explicitly grant `Action.ADMIN_LIFECYCLE` through `AccessPolicyABC.authorize_global`.
+- Policies that enumerate allowed actions should grant `Action.WAIT` and
+  `Action.LIFECYCLE_ROUND` where appropriate. Task waits and scoped rounds accept
+  the application's authenticated `principal`.
+- Custom metadata stores need `MetadataTransactionABC.purge_scoped_expired_leases`
+  for scoped maintenance; the engine never falls back to global lease cleanup.
 - Updated dependencies and the lockfile against PyPI. With refresh-engine 3,
   custom `EngineResources.metrics` sinks now receive a `MetricMeasurement` in
   each `increment` and `observe` call.
 - Updated the AGXAI integration and examples for `XAIConfig`, typed run requests,
   and provenance recorded in the active run.
+
+### Fixed
+
+- Task waits authorize against the task's persisted scope. Scoped lifecycle
+  rounds no longer maintain leases, retry work, or evict purged objects from
+  other scopes, and overlapping rounds return separate results.
+- Scope registration can be retried after a transaction rolls back. The
+  shared scope cache is only updated after commit.
 
 ## [1.1.0] - 2026-12-03
 

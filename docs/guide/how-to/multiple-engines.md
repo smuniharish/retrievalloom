@@ -46,7 +46,8 @@ copy and refreshes it through lifecycle processing. Plan for the memory and
 restart cost in each process; see [Benchmarks](../../benchmarks.md).
 
 Configure background lifecycle processing on every engine, or schedule
-`run_lifecycle_once()` yourself. An engine that does not process lifecycle
+[authorized global lifecycle rounds](../concepts/lifecycle.md#manual-maintenance)
+yourself. An engine that does not process global lifecycle
 work will not promptly reflect changes made by another engine in its
 in-memory indexes.
 

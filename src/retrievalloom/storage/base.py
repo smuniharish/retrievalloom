@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Self
 from retrievalloom.contracts.component import ComponentABC
 from retrievalloom.domain.base import FrozenModel, utc_now
 from retrievalloom.domain.records import DocumentState
+from retrievalloom.errors import ConfigurationError
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -130,6 +131,10 @@ class MetadataTransactionABC(ABC):
     @abstractmethod
     async def list_scopes(self) -> Sequence[Scope]:
         """Return every registered scope."""
+
+    async def get_scope(self, scope_key: str) -> Scope | None:
+        """Load a persisted scope by key, or return ``None`` if it is absent."""
+        return next((scope for scope in await self.list_scopes() if scope.key == scope_key), None)
 
     # commit sequence --------------------------------------------------------------
     @abstractmethod
@@ -629,7 +634,12 @@ class MetadataTransactionABC(ABC):
 
     @abstractmethod
     async def purge_expired_leases(self, *, now: datetime) -> int:
-        """Delete expired reader leases."""
+        """Delete expired reader leases, restricted to the transaction's scope if bound."""
+
+    async def purge_scoped_expired_leases(self, scope_key: str, *, now: datetime) -> int:
+        """Delete expired leases only for ``scope_key``; never fall back to a global purge."""
+        del scope_key, now
+        raise ConfigurationError("metadata store does not support scoped reader lease cleanup")
 
     @abstractmethod
     async def heartbeat_instance(

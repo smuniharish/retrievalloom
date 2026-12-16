@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from functools import cached_property
 from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, Field, model_validator
@@ -27,7 +26,7 @@ class Scope(FrozenModel):
     namespace: Identifier = "default"
     collection: Identifier = "default"
 
-    @cached_property
+    @property
     def key(self) -> str:
         """Deterministic scope key used in storage and cache keys."""
         return stable_id("sk", self.tenant_id, self.namespace, self.collection)

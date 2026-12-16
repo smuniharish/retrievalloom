@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -12,11 +13,13 @@ import pytest
 
 from retrievalloom import (
     AccessDeniedError,
+    BackendUnavailableError,
     BackfillRequest,
     Components,
     ConfigurationError,
     DeleteRequest,
     Eq,
+    GlobalLifecycleRoundRequest,
     IndexWait,
     IngestionConfig,
     IngestionRequest,
@@ -39,12 +42,14 @@ from retrievalloom import (
     ValidationError,
     WarningCode,
 )
-from retrievalloom.contracts.infra import Action
+from retrievalloom.contracts.infra import AccessDecision, Action
+from retrievalloom.domain.base import utc_now
 from retrievalloom.domain.records import Channel, TaskKind, TaskState
 from retrievalloom.engine import EngineState
 from retrievalloom.index.vector import QdrantVectorStore
 from retrievalloom.infra.cache import NoCache
 from retrievalloom.integrations.agxai import AgxaiProvenanceRecorder
+from retrievalloom.storage.sql import SQLAlchemyTransaction
 from tests.fakes import HashEmbedding
 from tests.unit.retrieval.helpers import (
     ACME,
@@ -462,6 +467,222 @@ async def test_tenants_are_isolated_across_operations() -> None:
 
 
 # lifecycle operations ----------------------------------------------------------------------
+class LifecyclePolicy(TablePolicy):
+    async def authorize(
+        self, principal: str | None, scope: Scope, action: Action
+    ) -> AccessDecision:
+        if action in (Action.WAIT, Action.LIFECYCLE_ROUND):
+            return AccessDecision(allowed=principal == scope.tenant_id)
+        return await super().authorize(principal, scope, action)
+
+    async def authorize_global(self, principal: str | None, action: Action) -> AccessDecision:
+        return AccessDecision(allowed=principal == "admin" and action is Action.ADMIN_LIFECYCLE)
+
+
+async def test_wait_authorizes_the_persisted_task_scope() -> None:
+    async with opened(components=Components(access_policy=LifecyclePolicy())) as engine:
+        ref = await engine.backfill(BackfillRequest(scope=GLOBEX))
+        unknown = ref.model_copy(update={"task_id": "missing"})
+        for candidate in (ref, unknown):
+            with pytest.raises(AccessDeniedError) as denied:
+                await engine.wait_for(TaskWaitRequest(task=candidate, principal=ACME.tenant_id))
+            assert denied.value.details["action"] == Action.WAIT
+        assert (await engine.status(StatusRequest(scope=GLOBEX))).tasks == {"queued": 1}
+
+        for candidate, principal in (
+            (unknown, GLOBEX.tenant_id),
+            (ref.model_copy(update={"scope": ACME}), ACME.tenant_id),
+            (
+                ref.model_copy(update={"scope": GLOBEX.model_copy(update={"namespace": "other"})}),
+                GLOBEX.tenant_id,
+            ),
+            (ref.model_copy(update={"kind": TaskKind.REBUILD}), GLOBEX.tenant_id),
+        ):
+            with pytest.raises(LifecycleError, match="unknown lifecycle task") as missing:
+                await engine.wait_for(TaskWaitRequest(task=candidate, principal=principal))
+            assert missing.value.details == {"task_id": candidate.task_id}
+        assert (await engine.status(StatusRequest(scope=GLOBEX))).tasks == {"queued": 1}
+        result = await engine.wait_for(
+            TaskWaitRequest(task=ref, principal=GLOBEX.tenant_id, timeout=5)
+        )
+        assert (result.task_id, result.state, result.error) == (
+            ref.task_id,
+            TaskState.SUCCEEDED,
+            None,
+        )
+
+
+async def test_wait_returns_task_failure_to_its_authorized_principal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with opened(
+        components=Components(access_policy=LifecyclePolicy()),
+        lifecycle=LifecycleConfig(background=False, max_attempts=1),
+        ingestion=IngestionConfig(index_wait=IndexWait.NONE),
+    ) as engine:
+        await engine.ingest(IngestionRequest(documents=DOCS, scope=ACME))
+        ref = await engine.backfill(BackfillRequest(scope=ACME))
+
+        async def broken(scope: Scope, index_unit: object) -> None:
+            raise BackendUnavailableError("index unavailable")
+
+        monkeypatch.setattr(runtime(engine).coordinator._indexer, "run", broken)
+        result = await engine.wait_for(
+            TaskWaitRequest(task=ref, principal=ACME.tenant_id, timeout=5)
+        )
+        assert (result.task_id, result.state, result.attempts) == (ref.task_id, TaskState.FAILED, 1)
+        assert result.error is not None
+        assert result.error.code == "lifecycle_error"
+
+
+async def test_authorized_wait_timeouts_and_cancellation_leave_the_task_queued(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with opened(components=Components(access_policy=LifecyclePolicy())) as engine:
+        ref = await engine.backfill(BackfillRequest(scope=ACME))
+        started = asyncio.Event()
+
+        async def blocked(scope: Scope) -> None:
+            assert scope == ACME
+            started.set()
+            await asyncio.Event().wait()
+
+        with monkeypatch.context() as patch:
+            patch.setattr(runtime(engine).coordinator, "run_once", blocked)
+            with pytest.raises(OperationTimeoutError) as timed_out:
+                await engine.wait_for(
+                    TaskWaitRequest(task=ref, principal=ACME.tenant_id, timeout=0.1)
+                )
+            assert timed_out.value.details == {"task_id": ref.task_id}
+            started.clear()
+            waiter = asyncio.create_task(
+                engine.wait_for(TaskWaitRequest(task=ref, principal=ACME.tenant_id))
+            )
+            try:
+                await asyncio.wait_for(started.wait(), timeout=5)
+            finally:
+                waiter.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await waiter
+        assert (await engine.status(StatusRequest(scope=ACME))).tasks == {"queued": 1}
+        result = await engine.wait_for(
+            TaskWaitRequest(task=ref, principal=ACME.tenant_id, timeout=5)
+        )
+        assert result.state is TaskState.SUCCEEDED
+
+
+async def test_manual_lifecycle_rounds_isolate_tasks_and_only_admin_can_run_globally() -> None:
+    async with opened(components=Components(access_policy=LifecyclePolicy())) as engine:
+        for scope in (ACME, GLOBEX):
+            await engine.ingest(IngestionRequest(documents=DOCS, scope=scope))
+            await engine.backfill(BackfillRequest(scope=scope))
+        acme = await engine.status(StatusRequest(scope=ACME))
+        globex = await engine.status(StatusRequest(scope=GLOBEX))
+        acme_gen, globex_gen = (
+            acme.generations[0].generation_id,
+            globex.generations[0].generation_id,
+        )
+        now = utc_now()
+        before_expiry = now - timedelta(seconds=1)
+        store = runtime(engine).store
+        async with store.transaction(write=True) as tx:
+            for generation_id in (acme_gen, globex_gen):
+                await tx.put_reader_lease(generation_id, "stale-reader", expires_at=now, now=now)
+            await tx.heartbeat_instance("old", "owner", started_at=now, expires_at=now)
+
+        with pytest.raises(AccessDeniedError):
+            await engine.run_lifecycle_once(LifecycleRoundRequest(scope=GLOBEX, principal="acme"))
+        with pytest.raises(AccessDeniedError):
+            await engine.run_global_lifecycle_once(GlobalLifecycleRoundRequest(principal="acme"))
+        with pytest.raises(pydantic.ValidationError):
+            LifecycleRoundRequest.model_validate({"principal": "admin"})
+        with pytest.raises(ValidationError, match="scope is required"):
+            await engine.run_lifecycle_once(
+                LifecycleRoundRequest(scope=ACME, principal="acme").model_copy(
+                    update={"scope": None}
+                )
+            )
+        assert (await engine.status(StatusRequest(scope=ACME))).tasks == {"queued": 1}
+        assert (await engine.status(StatusRequest(scope=GLOBEX))).tasks == {"queued": 1}
+        async with store.transaction(write=False) as tx:
+            assert await tx.count_reader_leases(acme_gen, now=before_expiry) == 1
+            assert await tx.count_reader_leases(globex_gen, now=before_expiry) == 1
+
+        await engine.run_lifecycle_once(LifecycleRoundRequest(scope=ACME, principal="acme"))
+        assert (await engine.status(StatusRequest(scope=ACME))).tasks == {"succeeded": 1}
+        assert (await engine.status(StatusRequest(scope=GLOBEX))).tasks == {"queued": 1}
+        async with store.transaction(write=False) as tx:
+            assert await tx.count_reader_leases(acme_gen, now=before_expiry) == 0
+            assert await tx.count_reader_leases(globex_gen, now=before_expiry) == 1
+            assert "old" in await tx.expired_instances(now=now)
+
+        await engine.run_global_lifecycle_once(GlobalLifecycleRoundRequest(principal="admin"))
+        assert (await engine.status(StatusRequest(scope=GLOBEX))).tasks == {"succeeded": 1}
+        async with store.transaction(write=False) as tx:
+            assert await tx.count_reader_leases(globex_gen, now=before_expiry) == 0
+            assert "old" not in await tx.expired_instances(now=now)
+
+
+async def test_default_policy_denies_global_maintenance_and_unknown_scope_is_empty() -> None:
+    async with opened() as engine:
+        with pytest.raises(AccessDeniedError) as denied:
+            await engine.run_global_lifecycle_once(GlobalLifecycleRoundRequest(principal="admin"))
+        assert denied.value.details["action"] == Action.ADMIN_LIFECYCLE
+        result = await engine.run_lifecycle_once(LifecycleRoundRequest(scope=ACME))
+        assert result.discovered_count == 0
+        assert not result.executions
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_interrupted_maintenance_rolls_back_lease_cleanup(
+    monkeypatch: pytest.MonkeyPatch, cancel: bool
+) -> None:
+    async with opened() as engine:
+        await engine.ingest(IngestionRequest(documents=DOCS, scope=ACME))
+        ref = await engine.backfill(BackfillRequest(scope=ACME))
+        status = await engine.status(StatusRequest(scope=ACME))
+        generation_id = status.generations[0].generation_id
+        now = utc_now()
+        before_expiry = now - timedelta(seconds=1)
+        store = runtime(engine).store
+        async with store.transaction(ACME, write=True) as tx:
+            await tx.put_reader_lease(generation_id, "reader", expires_at=now, now=now)
+
+        entered = asyncio.Event()
+        original = SQLAlchemyTransaction.purge_scoped_expired_leases
+
+        async def interrupted(tx: SQLAlchemyTransaction, scope_key: str, *, now: datetime) -> int:
+            await original(tx, scope_key, now=now)
+            entered.set()
+            if cancel:
+                await asyncio.Event().wait()
+            raise BackendUnavailableError("maintenance unavailable")
+
+        request = LifecycleRoundRequest(scope=ACME)
+        with monkeypatch.context() as patch:
+            patch.setattr(SQLAlchemyTransaction, "purge_scoped_expired_leases", interrupted)
+            if cancel:
+                round_task = asyncio.create_task(engine.run_lifecycle_once(request))
+                try:
+                    await asyncio.wait_for(entered.wait(), timeout=5)
+                finally:
+                    round_task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await round_task
+            else:
+                with pytest.raises(BackendUnavailableError, match="maintenance unavailable"):
+                    await engine.run_lifecycle_once(request)
+        async with store.transaction(ACME, write=False) as tx:
+            assert await tx.count_reader_leases(generation_id, now=before_expiry) == 1
+            task = await tx.get_task(ref.task_id)
+            assert task is not None
+            assert task.state is TaskState.QUEUED
+        await engine.run_lifecycle_once(request)
+        assert (
+            await engine.wait_for(TaskWaitRequest(task=ref, timeout=5))
+        ).state is TaskState.SUCCEEDED
+
+
 async def test_backfill_rebuild_wait_status() -> None:
     async with opened() as engine:
         await engine.ingest(IngestionRequest(documents=DOCS, scope=ACME))

@@ -100,8 +100,8 @@ class TeamPolicy(AccessPolicyABC):
         self, principal: str | None, scope: Scope, action: Action
     ) -> AccessDecision:
         role = ROLES.get(principal or "")
-        if role is None:
-            return AccessDecision(allowed=False, reason="unknown principal")
+        if role is None or scope.tenant_id != "acme":
+            return AccessDecision(allowed=False, reason="not a member of this tenant")
         if action is not Action.RETRIEVE and role != "admin":
             return AccessDecision(allowed=False, reason="read-only principal")
         return AccessDecision(allowed=True)
@@ -148,9 +148,12 @@ asyncio.run(main())
 ```
 
 - `authorize(principal, scope, action)` runs before `ingest`, `delete`,
-  `purge` (authorized as `delete`), `retrieve`, `backfill`, `rebuild` and
-  `status`. A denial raises
-  `AccessDeniedError` with the action and reason in `details`.
+  `purge` (authorized as `delete`), `retrieve`, `backfill`, `rebuild`,
+  `status`, `wait_for`, and `run_lifecycle_once`. A denial raises
+  `AccessDeniedError` with the action and reason in `details`. A task wait
+  checks the task's persisted scope.
+- `authorize_global(principal, action)` controls global maintenance separately.
+  It denies by default, even when the principal can manage a tenant.
 - `row_filter(principal, scope)` runs for each retrieval. The engine combines
   it with the request's filters using `And`, so callers cannot widen it.
 - `principal` is an opaque string you pass to each call. Authenticate callers
