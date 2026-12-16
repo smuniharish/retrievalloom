@@ -16,7 +16,14 @@ Run from the repository root::
 import asyncio
 
 from _shared import quiet_logs
-from agxai import ProvenanceStore, XAIRuntime
+from agxai import (
+    FinishRunRequest,
+    ProvenanceStore,
+    RecordLookup,
+    StartRunRequest,
+    XAIConfig,
+    XAIRuntime,
+)
 
 from retrievalloom import (
     DeleteRequest,
@@ -41,7 +48,7 @@ def doc(doc_id: str, text: str) -> DocumentInput:
 
 async def main() -> None:
     quiet_logs()
-    runtime = XAIRuntime(application_id="support-bot", tenant_id="acme")
+    runtime = XAIRuntime(XAIConfig(application_id="support-bot", tenant_id=SCOPE.tenant_id))
     engine = create_retrieval_engine(
         EngineSetup(
             config=EngineConfig(lifecycle=LifecycleConfig(background=False)),
@@ -50,7 +57,7 @@ async def main() -> None:
     )
     try:
         async with engine:
-            run = await runtime.start_run()
+            run = await runtime.start_run(StartRunRequest())
             with runtime.activate_run(run):
                 await engine.ingest(
                     IngestionRequest(
@@ -66,7 +73,7 @@ async def main() -> None:
                     RetrievalRequest(query="reset password", scope=SCOPE, top_k=2)
                 )
                 await engine.delete(DeleteRequest(document_ids=["billing"], scope=SCOPE))
-            await runtime.finish_run(run)
+            await runtime.finish_run(FinishRunRequest(run=run))
 
             for record in run.evidence:
                 print(f"evidence record: {record.summary} {record.metadata['counts']}")
@@ -82,7 +89,9 @@ async def main() -> None:
             # One ranked document per evidence item, in result order. Its content reference
             # is the evidence id, and the provenance links point at the source document uid.
             for document, item in zip(retrieval.documents, result.evidence, strict=True):
-                links = await store.parents(item.evidence_id, context=run.execution.context)
+                links = await store.parents(
+                    RecordLookup(entity_id=item.evidence_id, context=run.execution.context)
+                )
                 print(
                     f"  rank {document.rank}: {document.document_id} score={document.score:.4f} "
                     f"links={[link.relation for link in links]}"

@@ -8,6 +8,8 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
+from refresh_engine import MetricMeasurement
+
 from retrievalloom.contracts.evidence import ConsolidationContext, RankedEntry
 from retrievalloom.contracts.indexes import FuzzyQuery, KeywordQuery, SparseQuery
 from retrievalloom.contracts.models import NLIPair, RerankItem
@@ -265,11 +267,16 @@ class RetrievalPipeline:
         result = await self._record(request, result)
         total = _ms(started)
         result = result.model_copy(update={"timings": {**result.timings, "total": total}})
+        attributes = {"status": result.status.value}
         await self._c.metrics.increment(
-            "retrievalloom.retrieval.requests", 1, {"status": result.status.value}
+            MetricMeasurement(
+                name="retrievalloom.retrieval.requests", value=1, attributes=attributes
+            )
         )
         await self._c.metrics.observe(
-            "retrievalloom.retrieval.duration_ms", total, {"status": result.status.value}
+            MetricMeasurement(
+                name="retrievalloom.retrieval.duration_ms", value=total, attributes=attributes
+            )
         )
         log = {"query": request.query} if self._c.log_content else {}
         self._c.logger.info(
@@ -524,11 +531,14 @@ class RetrievalPipeline:
             pending.discard(planned.name)
         finally:
             # A method cancelled by the request deadline stays pending so it is reported.
-            run.timings[f"method:{planned.name}"] = _ms(started)
+            elapsed = _ms(started)
+            run.timings[f"method:{planned.name}"] = elapsed
             await self._c.metrics.observe(
-                "retrievalloom.retrieval.method_ms",
-                run.timings[f"method:{planned.name}"],
-                {"method": planned.name},
+                MetricMeasurement(
+                    name="retrievalloom.retrieval.method_ms",
+                    value=elapsed,
+                    attributes={"method": planned.name},
+                )
             )
 
     async def _search(

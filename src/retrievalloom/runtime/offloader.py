@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 from pydantic import Field
 from resourcera import (
     AdmissionRejectedError,
+    LeaseReferenceRequest,
     ReservationRequest,
     ResourceConfig,
     ResourceError,
@@ -421,7 +422,7 @@ class Offloader:
     @staticmethod
     async def _release(manager: ResourceManager, lease: ResourceLease) -> None:
         try:
-            await manager.release(lease)
+            await manager.release(LeaseReferenceRequest(lease_id=lease.id))
         except Exception:
             _log.warning("offloader.lease_release_failed", lease_id=lease.id, exc_info=True)
 

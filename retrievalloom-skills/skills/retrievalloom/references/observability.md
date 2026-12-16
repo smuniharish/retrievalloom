@@ -40,11 +40,12 @@ entries, then queue a `backfill` to retry them.
 ## Collect metrics
 
 Pass a refresh-engine `MetricsSink` as `EngineResources(metrics=...)`. The
-default discards everything. The engine records
+sink's `increment` and `observe` methods each receive one `MetricMeasurement`.
+The default discards everything. The engine records
 `retrievalloom.retrieval.requests` (counter, by `status`),
 `retrievalloom.retrieval.duration_ms` (by `status`), and
 `retrievalloom.retrieval.method_ms` (by `method`). Each result also carries
-per-stage `timings` in seconds.
+per-stage `timings` in milliseconds.
 
 ## Record provenance with agxai
 
@@ -52,18 +53,18 @@ Pass an agxai `XAIRuntime` and the engine records retrievals, ingestions,
 and deletions into the active agxai run:
 
 ```python
-from agxai import XAIRuntime
+from agxai import FinishRunRequest, StartRunRequest, XAIConfig, XAIRuntime
 
 from retrievalloom import EngineResources, EngineSetup, RetrievalRequest, create_retrieval_engine
 
-runtime = XAIRuntime(application_id="support-bot", tenant_id="acme")
+runtime = XAIRuntime(XAIConfig(application_id="support-bot", tenant_id="acme"))
 engine = create_retrieval_engine(EngineSetup(resources=EngineResources(xai_runtime=runtime)))
 
 async with engine:
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
     with runtime.activate_run(run):
         result = await engine.retrieve(RetrievalRequest(query="reset password", scope=scope))
-    await runtime.finish_run(run)
+    await runtime.finish_run(FinishRunRequest(run=run))
 await runtime.close()
 ```
 

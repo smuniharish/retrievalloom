@@ -36,12 +36,13 @@ default discards everything. The engine records:
 | `retrievalloom.retrieval.method_ms` | observation | `method` |
 
 Components also receive the sink as `context.metrics` in `initialize`.
+With refresh-engine 3, each sink method receives one `MetricMeasurement`
+containing the name, numeric value, and attributes.
 
 ```python
 import asyncio
-from collections.abc import Mapping
 
-from refresh_engine import MetricsSink
+from refresh_engine import MetricMeasurement, MetricsSink
 from retrievalloom import (
     DocumentInput,
     EngineResources,
@@ -55,15 +56,11 @@ from retrievalloom import (
 
 
 class PrintMetrics(MetricsSink):
-    async def increment(
-        self, name: str, value: int = 1, attributes: Mapping[str, str] | None = None, /
-    ) -> None:
-        print("count", name, value, dict(attributes or {}))
+    async def increment(self, measurement: MetricMeasurement[int], /) -> None:
+        print("count", measurement.name, measurement.value, dict(measurement.attributes))
 
-    async def observe(
-        self, name: str, value: float, attributes: Mapping[str, str] | None = None, /
-    ) -> None:
-        print("observe", name, dict(attributes or {}))
+    async def observe(self, measurement: MetricMeasurement[float], /) -> None:
+        print("observe", measurement.name, measurement.value, dict(measurement.attributes))
 
 
 async def main() -> None:

@@ -5,7 +5,15 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from agxai import EvidenceType, ProvenanceStore, XAIRuntime
+from agxai import (
+    EvidenceType,
+    ExecutionContext,
+    ProvenanceStore,
+    RecordLookup,
+    StartRunRequest,
+    XAIConfig,
+    XAIRuntime,
+)
 
 from retrievalloom.domain.records import IngestOutcome
 from retrievalloom.domain.reports import DeleteReport, DocumentIngestResult, IngestReport
@@ -31,7 +39,7 @@ if TYPE_CHECKING:
 
 @pytest.fixture
 async def runtime() -> AsyncIterator[XAIRuntime]:
-    instance = XAIRuntime(application_id="app", tenant_id=SCOPE.tenant_id)
+    instance = XAIRuntime(XAIConfig(application_id="app", tenant_id=SCOPE.tenant_id))
     try:
         yield instance
     finally:
@@ -66,13 +74,15 @@ async def retrieval(
 async def links(runtime: XAIRuntime, run: Run, evidence_id: str) -> list[Any]:
     store = runtime.registry.get(ProvenanceStore)
     assert store is not None
-    return list(await store.parents(evidence_id, context=run.execution.context))
+    return list(
+        await store.parents(RecordLookup(entity_id=evidence_id, context=run.execution.context))
+    )
 
 
 async def test_records_retrieval_and_links_in_the_active_run(runtime: XAIRuntime) -> None:
     recorder = AgxaiProvenanceRecorder(runtime, reranker_id="flashrank:tiny")
     request, result = await retrieval()
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
     with runtime.activate_run(run):
         await recorder.record_retrieval(request, result)
     (recorded,) = run.execution.retrievals
@@ -113,7 +123,7 @@ async def test_records_retrieval_and_links_in_the_active_run(runtime: XAIRuntime
 async def test_reports_reranker_and_can_skip_links(runtime: XAIRuntime) -> None:
     recorder = AgxaiProvenanceRecorder(runtime, reranker_id="flashrank:tiny", record_links=False)
     request, result = await retrieval(rerank=0.7)
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
     with runtime.activate_run(run):
         await recorder.record_retrieval(request, result)
     assert run.execution.retrievals[0].reranker == "flashrank:tiny"
@@ -130,15 +140,26 @@ async def test_without_a_run_nothing_is_recorded(runtime: XAIRuntime) -> None:
 
 
 async def test_run_provider_supplies_the_run(runtime: XAIRuntime) -> None:
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
+    active = await runtime.start_run(StartRunRequest())
     recorder = AgxaiProvenanceRecorder(runtime, run_provider=lambda: run)
     request, result = await retrieval()
-    await recorder.record_retrieval(request, result)
+    with runtime.activate_run(active):
+        await recorder.record_retrieval(request, result)
+        await recorder.record_ingestion(DeleteReport(scope=SCOPE, deleted=("d1",)))
+        assert runtime.current_run is active
+    assert active.execution.retrievals == ()
+    assert not active.evidence
     assert len(run.execution.retrievals) == 1
+    assert len(run.evidence) == 1
 
 
 async def test_rejects_a_run_of_another_tenant(runtime: XAIRuntime) -> None:
-    foreign = await runtime.start_run({"metadata": {"xai_tenant_id": "globex"}})
+    foreign = await runtime.start_run(
+        StartRunRequest(
+            context=ExecutionContext(application_id="app", tenant_id="globex", graph_id="graph")
+        )
+    )
     recorder = AgxaiProvenanceRecorder(runtime, run_provider=lambda: foreign)
     request, result = await retrieval()
     with pytest.raises(TenantIsolationError):
@@ -159,7 +180,7 @@ async def test_records_ingestion_and_deletion_counts(runtime: XAIRuntime) -> Non
         ),
     )
     delete = DeleteReport(scope=SCOPE, deleted=("d1", "d2"), not_found=("zz",))
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
     with runtime.activate_run(run):
         await recorder.record_ingestion(ingest)
         await recorder.record_ingestion(delete)

@@ -21,6 +21,8 @@ from refresh_engine import (
     ResourceSnapshot,
     ResourceSource,
     RetryConfig,
+    SchedulerConfig,
+    ShutdownOptions,
     TimeoutConfig,
 )
 from resourcera import WorkloadProfile, WorkloadRequirements
@@ -51,7 +53,7 @@ from retrievalloom.storage.refresh_state import MetadataStateStore
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
 
-    from refresh_engine import PlanAction, RefreshResult
+    from refresh_engine import RefreshOperationContext, RefreshResult
 
     from retrievalloom.config import LifecycleConfig
     from retrievalloom.domain.base import Clock
@@ -105,15 +107,8 @@ class _UnitOperation(RefreshOperation):
     def __init__(self, coordinator: LifecycleCoordinator) -> None:
         self._coordinator = coordinator
 
-    async def __call__(
-        self,
-        resource: Resource,
-        _snapshot: ResourceSnapshot | None,
-        _action: PlanAction,
-        _request: RefreshRequest,
-        /,
-    ) -> None:
-        await self._coordinator.process(resource.resource_id)
+    async def __call__(self, context: RefreshOperationContext, /) -> None:
+        await self._coordinator.process(context.resource.resource_id)
 
 
 class LifecycleCoordinator:
@@ -448,7 +443,9 @@ class LifecycleCoordinator:
                 raise
         if self._config.background:
             self._scheduler = AsyncScheduler(
-                self.tick, self._config.poll_interval, run_immediately=True
+                SchedulerConfig(
+                    callback=self.tick, interval=self._config.poll_interval, run_immediately=True
+                )
             )
             await self._scheduler.start()
 
@@ -458,14 +455,15 @@ class LifecycleCoordinator:
         Deregistering purges the instance's metadata rows (coverage, visibility, pointers
         and generations of its non-durable units), whose data disappears with it.
         """
+        shutdown = ShutdownOptions(cancel=True, wait=True)
         if self._scheduler is not None:
-            await self._scheduler.stop(cancel=True, wait=True)
+            await self._scheduler.stop(shutdown)
             self._scheduler = None
         if self._kicked is not None:
             self._kicked.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._kicked
-        await self._refresh.close(cancel=True, wait=True)
+        await self._refresh.close(shutdown)
         async with self._store.transaction(write=True) as transaction:
             await transaction.purge_instance(self._instance_id)
         self._logger.info("engine_instance_deregistered", instance_id=self._instance_id)

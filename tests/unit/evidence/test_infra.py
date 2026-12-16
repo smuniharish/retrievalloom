@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from refresh_engine import MetricMeasurement
 
 from retrievalloom.contracts.infra import Action
 from retrievalloom.domain.reports import DeleteReport, HealthStatus
@@ -124,6 +125,16 @@ async def test_noop_recorder_and_null_metrics_accept_everything() -> None:
     assert (await recorder.health()).status is HealthStatus.HEALTHY
     assert (await recorder.health()).component == recorder.info.name
     metrics = NullMetrics()
-    assert await metrics.increment("calls") is None
-    assert await metrics.increment("calls", 2, {"stage": "fusion"}) is None
-    assert await metrics.observe("latency", 1.5, {"stage": "fusion"}) is None
+    assert await metrics.increment(MetricMeasurement(name="calls", value=1)) is None
+    assert (
+        await metrics.increment(
+            MetricMeasurement(name="calls", value=2, attributes={"stage": "fusion"})
+        )
+        is None
+    )
+    assert (
+        await metrics.observe(
+            MetricMeasurement(name="latency", value=1.5, attributes={"stage": "fusion"})
+        )
+        is None
+    )

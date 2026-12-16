@@ -96,37 +96,35 @@ class AgxaiProvenanceRecorder(ProvenanceRecorderABC):
         if run is None:
             return
         documents = [_document(rank, item) for rank, item in enumerate(result.evidence, start=1)]
-        await self._runtime.record_retrieval(
-            RetrievalInput(
-                retriever_id=f"{RETRIEVER_PREFIX}:{result.scope.collection}",
-                documents=tuple(documents),
-                query_reference=request.request_id,
-                reranker=self._reranker_id
-                if any(item.scores.rerank is not None for item in result.evidence)
-                else None,
-                metadata={
-                    "request_id": result.request_id,
-                    "scope_key": result.scope.key,
-                    "status": result.status.value,
-                    "snapshot_seq": result.snapshot.snapshot_seq,
-                    "warnings": [warning.code.value for warning in result.warnings],
-                },
-            ),
-            run=run,
+        retrieval = RetrievalInput(
+            retriever_id=f"{RETRIEVER_PREFIX}:{result.scope.collection}",
+            documents=tuple(documents),
+            query_reference=request.request_id,
+            reranker=self._reranker_id
+            if any(item.scores.rerank is not None for item in result.evidence)
+            else None,
+            metadata={
+                "request_id": result.request_id,
+                "scope_key": result.scope.key,
+                "status": result.status.value,
+                "snapshot_seq": result.snapshot.snapshot_seq,
+                "warnings": [warning.code.value for warning in result.warnings],
+            },
         )
-        if not self._record_links:
-            return
-        for item in result.evidence:
-            for document_uid in dict.fromkeys(source.document_uid for source in item.sources):
-                await self._runtime.record_provenance(
-                    ProvenanceInput(
-                        source_id=document_uid,
-                        target_id=item.evidence_id,
-                        relation="derived_from",
-                        metadata={"request_id": result.request_id},
-                    ),
-                    run=run,
-                )
+        with self._runtime.activate_run(run):
+            await self._runtime.record_retrieval(retrieval)
+            if not self._record_links:
+                return
+            for item in result.evidence:
+                for document_uid in dict.fromkeys(source.document_uid for source in item.sources):
+                    await self._runtime.record_provenance(
+                        ProvenanceInput(
+                            source_id=document_uid,
+                            target_id=item.evidence_id,
+                            relation="derived_from",
+                            metadata={"request_id": result.request_id},
+                        )
+                    )
 
     async def record_ingestion(self, report: IngestReport | DeleteReport) -> None:
         """Record outcome counts of an ingestion or deletion (no content)."""
@@ -143,15 +141,15 @@ class AgxaiProvenanceRecorder(ProvenanceRecorderABC):
         else:
             summary = "retrievalloom ingestion"
             counts = {outcome.value: count for outcome, count in report.outcomes.items()}
-        await self._runtime.record_evidence(
-            EvidenceInput(
-                evidence_type=EvidenceType.CUSTOM,
-                summary=summary,
-                content_reference=report.scope.key,
-                metadata={"scope_key": report.scope.key, "counts": counts},
-            ),
-            run=run,
-        )
+        with self._runtime.activate_run(run):
+            await self._runtime.record_evidence(
+                EvidenceInput(
+                    evidence_type=EvidenceType.CUSTOM,
+                    summary=summary,
+                    content_reference=report.scope.key,
+                    metadata={"scope_key": report.scope.key, "counts": counts},
+                )
+            )
 
 
 def _document(rank: int, item: Evidence) -> RetrievedDocumentInput:

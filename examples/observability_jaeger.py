@@ -25,7 +25,13 @@ from typing import Any
 
 import structlog
 from _shared import env, run_prefix
-from agxai import ObservabilityProvider, XAIRuntime
+from agxai import (
+    FinishRunRequest,
+    OpenTelemetryObservabilityConfig,
+    StartRunRequest,
+    XAIConfig,
+    XAIRuntime,
+)
 from agxai.observability.otel import OpenTelemetryObservability
 from opentelemetry import trace
 from opentelemetry.sdk.resources import Resource
@@ -93,10 +99,11 @@ async def main() -> None:
     provider.add_span_processor(SimpleSpanProcessor(memory))
     tracer = provider.get_tracer("support-app")
 
-    runtime = XAIRuntime(application_id="support-bot", tenant_id=SCOPE.tenant_id)
+    runtime = XAIRuntime(XAIConfig(application_id="support-bot", tenant_id=SCOPE.tenant_id))
     runtime.register(
-        ObservabilityProvider,
-        OpenTelemetryObservability(tracer_provider=provider, owns_provider=True),
+        OpenTelemetryObservability(
+            OpenTelemetryObservabilityConfig(tracer_provider=provider, owns_provider=True)
+        )
     )
     engine = create_retrieval_engine(
         EngineSetup(
@@ -115,7 +122,7 @@ async def main() -> None:
                 "support.request", attributes={"app.request": request_tag, "rl.tenant": "acme"}
             ) as root:
                 trace_id = format(root.get_span_context().trace_id, "032x")
-                run = await runtime.start_run()
+                run = await runtime.start_run(StartRunRequest())
                 with runtime.activate_run(run):
                     with tracer.start_as_current_span("retrievalloom.ingest") as span:
                         documents = [
@@ -137,7 +144,7 @@ async def main() -> None:
                         span.set_attribute("rl.status", result.status.value)
                         span.set_attribute("rl.evidence", len(result.evidence))
                         log.info("answered", top=result.evidence[0].sources[0].document_id)
-                await runtime.finish_run(run)
+                await runtime.finish_run(FinishRunRequest(run=run))
     finally:
         await runtime.close()
 

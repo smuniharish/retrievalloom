@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Updated dependencies and the lockfile against PyPI. With refresh-engine 3,
+  custom `EngineResources.metrics` sinks now receive a `MetricMeasurement` in
+  each `increment` and `observe` call.
+- Updated the AGXAI integration and examples for `XAIConfig`, typed run requests,
+  and provenance recorded in the active run.
+
 ## [1.1.0] - 2026-12-03
 
 ### Added

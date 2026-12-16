@@ -11,7 +11,8 @@ produces both and exports the trace to Jaeger over OTLP.
   spans to `<url>/v1/traces`. An in-memory exporter always keeps a copy so the script can
   print the tree.
 - **agxai runtime.** An `XAIRuntime` with
-  `OpenTelemetryObservability(tracer_provider=provider)` registered as its
+  `OpenTelemetryObservability(OpenTelemetryObservabilityConfig(tracer_provider=provider))`
+  registered as its
   `ObservabilityProvider` is passed as `EngineResources(xai_runtime=...)`. Every
   provenance event the engine records (`execution.started`, `retrieval.execution`,
   `execution.completed`) becomes a span under the span that is current at that moment.

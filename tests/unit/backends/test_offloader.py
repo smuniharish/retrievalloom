@@ -19,6 +19,8 @@ from tests.support import shared_manager
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
 
+    from resourcera import LeaseReferenceRequest
+
 
 class FakeManager:
     """Scriptable stand-in for resourcera: grants, rejects or blocks reservations."""
@@ -27,7 +29,7 @@ class FakeManager:
         self.script = list(script)
         self.requirements: list[Any] = []
         self.waits: list[float | None] = []
-        self.released: list[Any] = []
+        self.released: list[str] = []
 
     async def reserve(self, request: Any) -> Any:
         self.requirements.append(request.requirements)
@@ -46,8 +48,8 @@ class FakeManager:
         max_concurrency=64, provider_timeout_seconds=5.0, cpu_memory_interval_seconds=2.0
     )
 
-    async def release(self, lease: Any) -> None:
-        self.released.append(lease.id)
+    async def release(self, request: LeaseReferenceRequest, /) -> None:
+        self.released.append(request.lease_id)
 
     async def recommend_concurrency(self, *_: Any, **__: Any) -> Any:
         return SimpleNamespace(estimated_limit=None, limiting_resource=None)
@@ -394,12 +396,12 @@ async def test_worker_finishing_after_close_skips_the_closed_owned_manager() -> 
     await offloader.start()
     manager = offloader.resource_manager
     assert manager is not None
-    released: list[Any] = []
+    released: list[LeaseReferenceRequest] = []
     original = manager.release
 
-    async def release(lease: Any) -> None:
-        released.append(lease)
-        await original(lease)
+    async def release(request: LeaseReferenceRequest, /) -> None:
+        released.append(request)
+        await original(request)
 
     manager.release = release  # type: ignore[method-assign]
     caller = asyncio.create_task(offloader.run(WorkloadKind.HASHING, gate.wait, 5))
@@ -417,7 +419,7 @@ async def test_lease_release_failure_is_logged_not_raised(
 ) -> None:
     manager = FakeManager()
 
-    async def broken(lease: Any) -> None:
+    async def broken(request: LeaseReferenceRequest, /) -> None:
         raise RuntimeError("manager unavailable")
 
     manager.release = broken  # type: ignore[method-assign]

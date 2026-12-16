@@ -7,20 +7,16 @@ from typing import TYPE_CHECKING
 from refresh_engine import MetricsSink
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from refresh_engine import MetricMeasurement
 
 
 class NullMetrics(MetricsSink):
     """Discards every metric."""
 
-    async def increment(
-        self, name: str, value: int = 1, attributes: Mapping[str, str] | None = None, /
-    ) -> None:
+    async def increment(self, measurement: MetricMeasurement[int], /) -> None:
         """Ignore a counter increment."""
 
-    async def observe(
-        self, name: str, value: float, attributes: Mapping[str, str] | None = None, /
-    ) -> None:
+    async def observe(self, measurement: MetricMeasurement[float], /) -> None:
         """Ignore an observation."""
 
 

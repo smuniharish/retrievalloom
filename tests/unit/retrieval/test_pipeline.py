@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from pydantic import ValidationError as PydanticValidationError
+from refresh_engine import InMemoryMetrics
 
 import retrievalloom.engine as engine_module
 from retrievalloom import (
@@ -105,6 +106,22 @@ async def ingested(**kwargs: Any) -> AsyncGenerator[RetrievalEngine]:
     async with opened(**kwargs) as engine:
         await engine.ingest(IngestionRequest(documents=DOCS, scope=ACME))
         yield engine
+
+
+async def test_retrieval_reports_measurements_to_refresh_engine_metrics_sink() -> None:
+    metrics = InMemoryMetrics()
+    async with ingested(metrics=metrics) as engine:
+        result = await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME))
+
+    counters, observations = metrics.snapshot()
+    status = result.status.value
+    assert counters == {f"retrievalloom.retrieval.requests{{status={status}}}": 1}
+    assert observations[f"retrievalloom.retrieval.duration_ms{{status={status}}}"] == (
+        result.timings["total"],
+    )
+    assert observations[f"retrievalloom.retrieval.method_ms{{method={KEYWORD}}}"] == (
+        result.timings[f"method:{KEYWORD}"],
+    )
 
 
 def _codes(result: RetrievalResult) -> set[WarningCode]:

@@ -11,7 +11,8 @@ from retrievalloom.storage.base import StoredRefreshState
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from collections.abc import Set as AbstractSet
+
+    from refresh_engine import StateChanges
 
     from retrievalloom.storage.base import DocumentMetadataStoreABC
 
@@ -53,16 +54,14 @@ class MetadataStateTransaction(StateTransaction):
         self._store = store
         self._namespace = namespace
 
-    async def apply_changes(
-        self, puts: Mapping[str, ResourceState], deletes: AbstractSet[str], /
-    ) -> None:
-        """Persist ``puts`` and ``deletes`` atomically."""
+    async def apply_changes(self, changes: StateChanges, /) -> None:
+        """Persist the changed states and deletions atomically."""
         stored = [
             StoredRefreshState(resource_id=resource_id, state=dump_state(state))
-            for resource_id, state in sorted(puts.items())
+            for resource_id, state in sorted(changes.puts.items())
         ]
         async with self._store.transaction(write=True) as transaction:
-            await transaction.apply_refresh_states(self._namespace, stored, sorted(deletes))
+            await transaction.apply_refresh_states(self._namespace, stored, sorted(changes.deletes))
 
 
 class MetadataStateStore(StateStore):

@@ -13,17 +13,17 @@ uses `AgxaiProvenanceRecorder` as its provenance recorder. Records are written
 only while an agxai run is active:
 
 ```python
-from agxai import XAIRuntime
+from agxai import FinishRunRequest, StartRunRequest, XAIConfig, XAIRuntime
 from retrievalloom import EngineResources, EngineSetup, RetrievalEngine, RetrievalRequest
 
-runtime = XAIRuntime(application_id="support-bot", tenant_id="acme")
+runtime = XAIRuntime(XAIConfig(application_id="support-bot", tenant_id="acme"))
 engine = RetrievalEngine(EngineSetup(resources=EngineResources(xai_runtime=runtime)))
 
 async with engine:
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
     with runtime.activate_run(run):
         result = await engine.retrieve(RetrievalRequest(query="reset password", scope=scope))
-    await runtime.finish_run(run)
+    await runtime.finish_run(FinishRunRequest(run=run))
 ```
 
 The runtime stays yours: the engine never closes it. Close it after use with
