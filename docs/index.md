@@ -8,9 +8,9 @@ hide:
 
 # RetrievalLoom
 
-<p class="rl-tagline">Hybrid search for async Python applications. Find the
-right passage whether the user types an exact code, a typo or a paraphrase, and
-see exactly which document version it came from.</p>
+<p class="rl-tagline">Hybrid search for async Python applications. Combine
+search methods in one ranked result and trace the evidence back to its source
+documents and versions.</p>
 
 [Get started](getting-started/index.md){ .md-button .md-button--primary }
 [Quickstart](getting-started/quickstart.md){ .md-button }
@@ -21,24 +21,23 @@ see exactly which document version it came from.</p>
 ## Why RetrievalLoom
 
 A support assistant has to answer "What does error `E1042` mean?", "How do I
-fix a conflcted copy?" and "How do I get my money back?" in the same hour. The
-first needs exact matching, the second tolerates a typo, and the third shares no
-words with the article that answers it. RetrievalLoom runs all of these searches
-in one call and merges them into one ranked list.
+fix a conflcted copy?" and "How do I get my money back?" Exact matching finds
+the error code, fuzzy search tolerates the typo, and semantic search can match
+the refund question to an article with different wording. RetrievalLoom can
+combine those methods in one call.
 
-It runs inside your application, so there is no service to deploy. You bring
-the documents, and optionally your own models and stores. RetrievalLoom keeps
-the indexes current as documents change, isolates your customers from each
-other, and records where every result came from.
+RetrievalLoom runs inside your application. You prepare the documents and
+choose whether to add models or durable storage. The library indexes your
+documents, tracks their versions, and returns evidence with its provenance.
 
 <div class="grid cards" markdown>
 
--   :material-source-merge:{ .lg .middle } **Every kind of match**
+-   :material-source-merge:{ .lg .middle } **Combine search methods**
 
     ---
 
-    Keyword, typo-tolerant, BM25 and semantic search run together. Graph and
-    section-tree search can join the same ranked list.
+    Keyword, typo-tolerant and BM25 matches share one ranked list. Add semantic,
+    graph or section-tree search when you need it.
 
 -   :material-file-certificate-outline:{ .lg .middle } **Results you can cite**
 
@@ -47,19 +46,19 @@ other, and records where every result came from.
     Each result names its document, version and the methods that found it, plus
     the span, pages and section path you supplied.
 
--   :material-sync:{ .lg .middle } **Always-current indexes**
+-   :material-sync:{ .lg .middle } **Search while indexes rebuild**
 
     ---
 
-    Edits and deletions reach every index. Searches never mix document versions
-    or read a half-built index, even while a model change is rebuilt.
+    The engine updates indexes as documents change. Searches use published
+    generations while a replacement index builds.
 
 -   :material-account-group-outline:{ .lg .middle } **Built for many customers**
 
     ---
 
-    Every call is scoped to a tenant and collection, with per-tenant limits and
-    an access policy hook for your own rules.
+    Data is separated by tenant, namespace and collection. Your application
+    authenticates callers and supplies an [access policy](security.md).
 
 -   :material-timer-sand:{ .lg .middle } **A responsive event loop**
 
@@ -78,13 +77,13 @@ other, and records where every result came from.
 
 </div>
 
-    ## How it works
+## How it works
 
-    Your application sends documents and queries. The engine stores every document
-    version in the metadata store, keeps each channel's indexes in step with it,
-    and answers a query by searching one consistent snapshot of every channel.
+Your application sends prepared documents and queries. The engine tracks
+document versions in its metadata store, updates the configured indexes, and
+searches a snapshot of the published generations.
 
-    ![RetrievalLoom accepts documents and queries from an application, keeps configured search channels aligned with metadata, and returns ranked evidence with source provenance](assets/diagrams/architecture-overview.png){ .diagram }
+![RetrievalLoom accepts documents and queries from an application, keeps configured search channels aligned with metadata, and returns ranked evidence with source provenance](assets/diagrams/architecture-overview.png){ .diagram }
 
 ## Thirty-second tour
 

@@ -1,16 +1,13 @@
 # Security policy
 
 Thank you for helping keep RetrievalLoom and its users safe. This policy
-explains which versions receive fixes and how to report a vulnerability
-privately.
+explains how to report a vulnerability privately.
 
-## Supported versions
+## Affected versions
 
-| Version | Supported |
-| --- | --- |
-| 0.1.x | Yes: security fixes are released as 0.1.x patch versions |
-
-Unreleased development code receives fixes before release.
+Include the affected release version or commit in your report. If possible,
+note whether the issue also affects the latest release. Contact us privately to
+ask about a fix for an older release.
 
 ## Reporting a vulnerability
 
@@ -29,9 +26,8 @@ RetrievalLoom stores your documents, their chunks, graph data and retrieval
 provenance in the metadata store and index backends you configure. As the
 deployer, you are responsible for:
 
-- deriving `Scope` values (tenant, namespace) from authenticated identity, never
-  from untrusted request input, and installing an access policy where finer
-  control is needed;
+- deriving permitted `Scope` values (tenant, namespace, collection) from
+  authenticated identity and configuring an access policy for shared deployments;
 - protecting the metadata database file, index directories, and vector store
   with access control, encryption at rest, backups, and retention suited to the
   data;

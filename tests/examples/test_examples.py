@@ -24,7 +24,7 @@ import pytest
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-    from fastapi import FastAPI
+    from fastapi import FastAPI, Request
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "examples"
@@ -287,10 +287,21 @@ def test_http_service_demo() -> None:
 
 
 @pytest.fixture
-def service_app(monkeypatch: pytest.MonkeyPatch) -> FastAPI:
+def service_module(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.syspath_prepend(str(EXAMPLES))
-    module: Any = importlib.import_module("http_service")
-    return module.create_app()
+    return importlib.import_module("http_service")
+
+
+@pytest.fixture
+def service_app(service_module: Any) -> FastAPI:
+    async def authenticate(request: Request) -> str | None:
+        return {
+            "Bearer editor-test": "acme:editor",
+            "Bearer viewer-test": "acme:viewer",
+            "Bearer other-test": "globex:admin",
+        }.get(request.headers.get("Authorization", ""))
+
+    return service_module.create_app(authenticate=authenticate)
 
 
 @pytest.fixture
@@ -302,8 +313,41 @@ async def client(service_app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
 
 
 @requires_service
+async def test_http_service_requires_an_authenticator(service_module: Any) -> None:
+    transport = httpx.ASGITransport(app=service_module.create_app())
+    async with httpx.AsyncClient(transport=transport, base_url="http://service") as client:
+        response = await client.get("/status", params={"tenant": "acme"})
+    assert response.status_code == 403
+    assert response.json()["code"] == "access_denied"
+
+
+@requires_service
+async def test_http_service_keeps_backend_diagnostics_private(
+    client: httpx.AsyncClient, service_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from retrievalloom import BackendUnavailableError
+
+    async def unavailable(_request: Any) -> None:
+        raise BackendUnavailableError("adapter diagnostics", details={"path": "internal-address"})
+
+    monkeypatch.setattr(service_app.state.engine, "retrieve", unavailable)
+    response = await client.post(
+        "/retrieve",
+        json={"tenant": "acme", "query": "refund"},
+        headers={"Authorization": "Bearer viewer-test"},
+    )
+    assert response.status_code == 503
+    assert response.json() == {
+        "code": "backend_unavailable",
+        "message": "Retrieval service unavailable",
+        "details": {},
+    }
+
+
+@requires_service
 async def test_http_service_endpoints(client: httpx.AsyncClient) -> None:
-    editor, viewer = {"X-Principal": "acme:editor"}, {"X-Principal": "acme:viewer"}
+    editor = {"Authorization": "Bearer editor-test"}
+    viewer = {"Authorization": "Bearer viewer-test"}
     scope = {"tenant": "acme", "collection": "help"}
     documents = [
         {
@@ -354,7 +398,9 @@ async def test_http_service_endpoints(client: httpx.AsyncClient) -> None:
     response = await client.post("/ingest", json={**scope, "documents": documents}, headers=viewer)
     assert response.status_code == 403
     assert response.json()["details"]["action"] == "ingest"
-    response = await client.post("/retrieve", json=query, headers={"X-Principal": "globex:admin"})
+    response = await client.post(
+        "/retrieve", json=query, headers={"Authorization": "Bearer other-test"}
+    )
     assert response.status_code == 403
     response = await client.post("/retrieve", json=query)
     assert response.status_code == 403

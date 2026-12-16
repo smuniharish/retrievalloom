@@ -14,13 +14,13 @@
   <a href="https://github.com/smuniharish/retrievalloom/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="License: Apache 2.0"></a>
 </p>
 
-**Find relevant passages across search methods, and show where each one came from.**
+**Find relevant passages and trace them back to the source version.**
 
-RetrievalLoom is an async-first hybrid retrieval library for Python
-applications. It combines keyword, typo-tolerant, BM25 and optional semantic,
-graph and structural search into ranked evidence. Each result retains its
-source document, version and passage. RetrievalLoom runs inside your
-application; it does not require a separate hosted service.
+RetrievalLoom is an async Python library for hybrid search. Give it prepared
+documents and a query. It ranks keyword, typo-tolerant and BM25 matches together,
+with optional semantic, graph and section-tree search. Results carry their
+source documents and versions, so your application can cite what it found.
+The library runs inside your application without a separate hosted service.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/smuniharish/retrievalloom/main/docs/assets/diagrams/architecture-overview.png" alt="RetrievalLoom architecture: your application ingests documents and sends queries to the engine, which keeps the metadata store and the index, graph and structure channels in step and returns ranked, cited evidence" width="720">
@@ -28,25 +28,24 @@ application; it does not require a separate hosted service.
 
 ## Why RetrievalLoom
 
-Picture a support assistant for a software product. In one hour it has to
-answer:
+A support assistant needs to handle questions like these:
 
 - "What does error `E1042` mean?" — an exact code that semantic search blurs.
 - "How do I fix a conflcted copy?" — a typo that exact search misses.
 - "How do I get my money back?" — a paraphrase of an article titled "Refunding
   a card payment" that shares no words with it.
 
-No single search method handles all three. Real deployments add more demands:
-articles change every day, each customer must see only their own content, and
-every answer must cite its source.
+The same help center needs to handle all three kinds of query while articles
+are edited or removed. It also needs to cite its sources and enforce what
+each customer is allowed to see.
 
 | What you need | What RetrievalLoom gives you |
 | --- | --- |
-| Match codes, typos and paraphrases | Keyword, fuzzy, BM25 and vector search run together, and their rankings are fused into one list. Optional graph and section-tree search join the same list. |
-| Search results that stay correct as content changes | Edits and deletions reach every index automatically. A search never mixes an old and a new version of a document, and never reads a half-built index. |
-| Answers you can cite and audit | Each result names its document and version, lists the search methods that found it, and carries the character span, pages and section path you supplied. |
-| Many customers on one deployment | Every call is scoped to a tenant and collection. A result from another tenant is an error, never a silent leak. Per-tenant limits keep one busy customer from slowing the rest. |
-| A responsive async service | Model inference and index work run in worker threads with admission control, so your event loop keeps serving requests. |
+| Match codes, typos and paraphrases | Keyword, fuzzy and BM25 search produce one ranked list. Add semantic search for paraphrases, or include graph and section-tree results. |
+| Search a changing collection | Indexes update as documents change. Searches use a snapshot of published index generations rather than querying a rebuild in progress. |
+| Cite and inspect results | Evidence includes source documents, versions and matching search methods, plus the spans, pages or section paths you supplied. |
+| Share an engine across customers | Scopes separate data by tenant, namespace and collection. Your application authenticates callers and supplies an [access policy](https://retrievalloom.readthedocs.io/en/latest/security/) that enforces their permissions. |
+| Keep blocking work off the event loop | Built-in blocking index work runs in worker threads. Custom model adapters can use the engine's worker pool and admission controls. |
 
 ## Highlights
 
@@ -57,9 +56,9 @@ every answer must cite its source.
   contradict a claim.
 - **Your content, your chunks.** Send plain text, your own chunks with spans and
   pages, a section outline, or a knowledge graph.
-- **Indexes that look after themselves.** New and edited documents are indexed
-  incrementally. Adding a search method backfills existing documents, and
-  changing an embedding model rebuilds its index without interrupting searches.
+- **Update indexes incrementally.** New or edited documents are indexed
+  incrementally. Adding a search method backfills existing documents. An
+  embedding model change builds a new index before publishing it.
 - **Durable when you need it.** Keep metadata in SQLite or PostgreSQL and
   vectors in Qdrant (in memory, on disk, on a server or in Qdrant Cloud).
   Several engines can share one store.
@@ -305,7 +304,7 @@ to a Neo4j graph store:
 | [`knowledge_graph.py`](https://retrievalloom.readthedocs.io/en/latest/examples/knowledge-graph/) | Answer relationship questions from a knowledge graph built at ingest, on Neo4j or LadybugDB | `graph` extra; Neo4j optional |
 | [`policy_manual.py`](https://retrievalloom.readthedocs.io/en/latest/examples/policy-manual/) | Search a long policy by section and cite the section path | `structure` extra |
 | [`fact_checking.py`](https://retrievalloom.readthedocs.io/en/latest/examples/fact-checking/) | Check a claim against your documents and flag contradicting passages | Local models |
-| [`http_service.py`](https://retrievalloom.readthedocs.io/en/latest/examples/http-service/) | Serve search over HTTP with FastAPI, with a Postman collection | `examples` group |
+| [`http_service.py`](https://retrievalloom.readthedocs.io/en/latest/examples/http-service/) | Try the FastAPI endpoints locally with Postman, or connect an application authenticator | `examples` group |
 | [`observability_jaeger.py`](https://retrievalloom.readthedocs.io/en/latest/examples/observability-jaeger/) | Trace each request in Jaeger and find its log lines by trace id | `examples` group; Jaeger optional |
 | [`durable_restart.py`](https://retrievalloom.readthedocs.io/en/latest/examples/durable-restart/) | Restart a service without re-ingesting or re-embedding | Local models, Qdrant |
 | [`prechunked_and_multi_representation.py`](https://retrievalloom.readthedocs.io/en/latest/examples/prechunked-and-multi-representation/) | Index your own chunks with spans and pages, plus a section outline | `structure` extra |

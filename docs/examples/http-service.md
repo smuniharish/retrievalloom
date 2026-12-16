@@ -1,8 +1,8 @@
 # HTTP service
 
-Most deployments run retrieval as a service that other applications call over HTTP.
-`examples/http_service.py` is a FastAPI app with one long-lived engine, tenant-aware
-authorization, and error mapping from library exceptions to HTTP statuses.
+`examples/http_service.py` shows how to expose a single RetrievalLoom engine
+through FastAPI. The application authenticates callers; the engine's access
+policy checks what those callers can do.
 
 ## How it works
 
@@ -10,12 +10,16 @@ authorization, and error mapping from library exceptions to HTTP statuses.
   startup and closes it at shutdown, so in-flight requests finish and the background
   lifecycle scheduler stops cleanly. The engine runs with `background=True`, so index
   builds happen off the request path.
-- **Identity.** Callers send `X-Principal: <tenant>:<role>`. `TenantRoleAccessPolicy`
-  turns that into allow/deny decisions and visibility filters (see
-  [Multi-tenant SaaS](multi-tenant-saas.md)).
+- **Identity.** `create_app(make_engine, authenticate=...)` takes an async callback
+  that verifies the request and returns the authenticated principal, or `None`
+  if it cannot verify one. Without that callback, tenant endpoints deny access.
+  The example `TenantRoleAccessPolicy` expects a `<tenant>:<role>` principal
+  and checks that identity against the requested scope (see
+  [Multi-tenant SaaS](multi-tenant-saas.md)). `/health` remains a public health probe.
 - **Error mapping.** One exception handler maps `RetrievalLoomError`: `AccessDeniedError`
   → 403, `ValidationError` → 422, retryable errors (unavailable, timeouts) → 503, and
-  anything else → 500. The body is `{"code", "message", "details"}`.
+  anything else → 500. The body contains `code`, `message` and `details`.
+  Server errors return a generic message and omit internal diagnostics.
 - **Validation.** Pydantic models check request shapes. `top_k` is bounded to 1–50 and
   filters are equality matches on metadata, translated to `Eq`/`And` expressions.
 
@@ -35,6 +39,10 @@ an engine with real models and stores without changing the app.
 The `examples` dependency group (`fastapi`, `uvicorn`, `httpx`).
 
 ## Run
+
+The CLI demos bind to loopback and use `X-Principal` to simulate identities.
+This header is not a credential. Do not expose demo mode through a reverse
+proxy or a public listener. Use test data for the demo.
 
 ```bash
 python examples/http_service.py           # demo: serve on a free port and call every endpoint

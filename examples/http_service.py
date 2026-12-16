@@ -1,8 +1,7 @@
 """HTTP service: RetrievalLoom behind a FastAPI app with an engine lifespan.
 
-Most deployments expose retrieval as a service. ``create_app`` builds a FastAPI app whose
-lifespan opens one engine at startup and drains it at shutdown (in-flight requests finish,
-the lifecycle scheduler stops). Endpoints:
+``create_app`` builds a FastAPI app that opens one engine at startup and drains it at
+shutdown. In-flight requests finish and the lifecycle scheduler stops. Endpoints:
 
 - ``POST /ingest``  — documents for a tenant/collection, returns outcomes per document;
 - ``POST /retrieve`` — query, ``top_k`` and equality filters, returns ranked evidence with
@@ -11,10 +10,9 @@ the lifecycle scheduler stops). Endpoints:
 - ``GET /status`` — documents, coverage and tasks of a tenant/collection;
 - ``GET /health`` — engine and component health (HTTP 503 when unhealthy).
 
-The caller identity comes from the ``X-Principal`` header and is checked by
-``TenantRoleAccessPolicy`` ("<tenant>:<role>"), so a viewer cannot ingest and no tenant can
-read another's data (HTTP 403). Library errors map to HTTP statuses (validation 422,
-access 403, unavailable/timeouts 503).
+Supply an ``authenticate`` callback that returns a verified ``<tenant>:<role>`` identity
+for ``TenantRoleAccessPolicy``. Without it, tenant endpoints deny access. The loopback-only
+CLI demo uses ``X-Principal`` to simulate identities; it is not authentication.
 
 A Postman collection for these endpoints is in ``examples/postman/``.
 
@@ -28,14 +26,16 @@ import asyncio
 import contextlib
 import socket
 import sys
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Annotated, Any
 
 import httpx
+import structlog
 import uvicorn
 from _shared import load, quiet_logs
 from adapters import StemmingTokenizer, TenantRoleAccessPolicy
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -64,7 +64,7 @@ from retrievalloom import (
     create_retrieval_engine,
 )
 
-Principal = Annotated[str | None, Header(alias="X-Principal")]
+LOGGER = structlog.get_logger(__name__)
 
 
 class DocumentBody(BaseModel):
@@ -110,7 +110,13 @@ def to_filter(filters: dict[str, Any]) -> FilterExpression | None:
     return clauses[0] if len(clauses) == 1 else And(clauses=tuple(clauses))
 
 
-def create_app(make_engine: Callable[[], RetrievalEngine] = default_engine) -> FastAPI:
+def create_app(
+    make_engine: Callable[[], RetrievalEngine] = default_engine,
+    *,
+    authenticate: Callable[[Request], Awaitable[str | None]] | None = None,
+) -> FastAPI:
+    """Build an app that accepts only identities verified by ``authenticate``."""
+
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         async with make_engine() as engine:
@@ -122,6 +128,12 @@ def create_app(make_engine: Callable[[], RetrievalEngine] = default_engine) -> F
     def engine_of(request: Request) -> RetrievalEngine:
         return request.app.state.engine
 
+    async def require_principal(request: Request) -> str:
+        principal = None if authenticate is None else await authenticate(request)
+        if not principal or not principal.strip():
+            raise AccessDeniedError("authenticated principal required")
+        return principal
+
     @app.exception_handler(RetrievalLoomError)
     async def library_error(request: Request, exc: RetrievalLoomError) -> JSONResponse:
         status = 500
@@ -131,12 +143,17 @@ def create_app(make_engine: Callable[[], RetrievalEngine] = default_engine) -> F
             status = 422
         elif exc.retryable:
             status = 503
-        body = {"code": exc.code, "message": exc.message, "details": exc.details}
+        message, details = exc.message, exc.details
+        if status >= 500:
+            LOGGER.error("http_operation_failed", status=status, error_type=type(exc).__name__)
+            message = "Retrieval service unavailable" if status == 503 else "Internal server error"
+            details = {}
+        body = {"code": exc.code, "message": message, "details": details}
         return JSONResponse(status_code=status, content=body)
 
     @app.post("/ingest")
     async def ingest(
-        body: IngestBody, request: Request, principal: Principal = None
+        body: IngestBody, request: Request, principal: Annotated[str, Depends(require_principal)]
     ) -> dict[str, Any]:
         documents = [
             DocumentInput(
@@ -161,7 +178,7 @@ def create_app(make_engine: Callable[[], RetrievalEngine] = default_engine) -> F
 
     @app.post("/retrieve")
     async def retrieve(
-        body: RetrieveBody, request: Request, principal: Principal = None
+        body: RetrieveBody, request: Request, principal: Annotated[str, Depends(require_principal)]
     ) -> dict[str, Any]:
         scope = Scope(tenant_id=body.tenant, collection=body.collection)
         result = await engine_of(request).retrieve(
@@ -196,8 +213,8 @@ def create_app(make_engine: Callable[[], RetrievalEngine] = default_engine) -> F
         document_id: str,
         tenant: str,
         request: Request,
+        principal: Annotated[str, Depends(require_principal)],
         collection: str = "default",
-        principal: Principal = None,
     ) -> dict[str, Any]:
         scope = Scope(tenant_id=tenant, collection=collection)
         report = await engine_of(request).delete(
@@ -209,7 +226,10 @@ def create_app(make_engine: Callable[[], RetrievalEngine] = default_engine) -> F
 
     @app.get("/status")
     async def status(
-        tenant: str, request: Request, collection: str = "default", principal: Principal = None
+        tenant: str,
+        request: Request,
+        principal: Annotated[str, Depends(require_principal)],
+        collection: str = "default",
     ) -> dict[str, Any]:
         scope = Scope(tenant_id=tenant, collection=collection)
         report = await engine_of(request).status(StatusRequest(scope=scope, principal=principal))
@@ -232,6 +252,17 @@ def create_app(make_engine: Callable[[], RetrievalEngine] = default_engine) -> F
     return app
 
 
+def _demo_server(port: int, log_level: str) -> uvicorn.Server:
+    async def demo_principal(request: Request) -> str | None:
+        return request.headers.get("X-Principal")
+
+    app = create_app(authenticate=demo_principal)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+    return uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=port, log_level=log_level, proxy_headers=False)
+    )
+
+
 def free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -241,7 +272,7 @@ def free_port() -> int:
 async def demo() -> None:
     """Serve on a free local port and call every endpoint like an HTTP client would."""
     port = free_port()
-    server = uvicorn.Server(uvicorn.Config(create_app(), port=port, log_level="warning"))
+    server = _demo_server(port, "warning")
     serving = asyncio.create_task(server.serve())
     while not server.started:  # noqa: ASYNC110 - uvicorn exposes no startup event
         await asyncio.sleep(0.05)
@@ -327,8 +358,7 @@ async def demo() -> None:
 async def main() -> None:
     quiet_logs()
     if "--serve" in sys.argv:
-        config = uvicorn.Config(create_app(), host="127.0.0.1", port=8000, log_level="info")
-        await uvicorn.Server(config).serve()
+        await _demo_server(8000, "info").serve()
     else:
         await demo()
 

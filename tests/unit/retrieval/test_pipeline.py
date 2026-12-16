@@ -65,6 +65,7 @@ from tests.unit.retrieval.helpers import (
     GLOBEX,
     DictCache,
     RecordingRecorder,
+    TablePolicy,
     build_engine,
     chunks_doc,
     opened,
@@ -808,6 +809,41 @@ async def test_graph_and_structure_channels_are_tenant_isolated() -> None:
     assert channels == {Channel.INDEX, Channel.GRAPH, Channel.STRUCTURE}
     post = _warning(filtered, WarningCode.FILTER_POST_APPLIED)
     assert post.details == {"methods": ["graph.graph", "structure.structure"]}
+
+
+@pytest.mark.graph
+async def test_mandatory_row_filter_leaves_graph_out_of_the_plan() -> None:
+    retrieval = RetrievalConfig(channels=ChannelsConfig(graph=GraphChannelConfig(enabled=True)))
+    filters = Eq(field="lang", value="en")
+    components = Components(
+        graph_extractor=CapitalizedExtractor(),
+        access_policy=TablePolicy(filters={"viewer": filters}),
+    )
+    async with opened(retrieval=retrieval, components=components) as engine:
+        await engine.ingest(
+            IngestionRequest(
+                documents=[text_doc("a1", "Python runs coroutines.", lang="en")], scope=ACME
+            )
+        )
+        request = RetrievalRequest(
+            query="Python",
+            scope=ACME,
+            filters=filters,
+            execution=RetrievalExecutionConfig(graph=True),
+        )
+        unrestricted = await engine.retrieve(request)
+        restricted = await engine.retrieve(request.model_copy(update={"principal": "viewer"}))
+
+    assert any(
+        h.method.channel == Channel.GRAPH for e in unrestricted.evidence for h in e.provenance.hits
+    )
+    assert {h.method.channel for e in restricted.evidence for h in e.provenance.hits} == {
+        Channel.INDEX
+    }
+    assert any(
+        warning.code == WarningCode.METHOD_UNAVAILABLE and warning.channel == Channel.GRAPH
+        for warning in restricted.warnings
+    )
 
 
 def _manual(doc_id: str = "manual", *, team: str = "ops") -> DocumentInput:

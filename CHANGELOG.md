@@ -31,6 +31,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Scope registration can be retried after a transaction rolls back. The
   shared scope cache is only updated after commit.
 
+### Security
+
+- Requests with a mandatory access-policy row filter skip graph search because
+  traversal cannot verify visibility along the entire path. Caller-supplied
+  search filters still work with graph search.
+- The FastAPI example requires an explicit authenticator for tenant endpoints.
+  The simulated identity header remains available only in the local CLI demo.
+- Example data services publish their ports on loopback only.
+
 ## [1.1.0] - 2026-12-03
 
 ### Added

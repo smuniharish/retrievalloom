@@ -193,8 +193,26 @@ class _Planner:
                 explicit=override is True,
             )
 
-    def single(self, channel: Channel, unit_name: str, config: MethodConfig) -> None:
-        if self.channel_enabled(channel, config.enabled):
+    def single(
+        self,
+        channel: Channel,
+        unit_name: str,
+        config: MethodConfig,
+        *,
+        row_restricted: bool = False,
+    ) -> None:
+        if not self.channel_enabled(channel, config.enabled):
+            return
+        if row_restricted:
+            self.warnings.append(
+                _warn(
+                    WarningCode.METHOD_UNAVAILABLE,
+                    "graph traversal does not support mandatory row filters",
+                    channel,
+                    None,
+                )
+            )
+        else:
             self.add(
                 channel,
                 unit_name,
@@ -213,6 +231,7 @@ def resolve_plan(
     channel_fusion: FusionABC | None,
     has_reranker: bool,
     has_nli: bool,
+    has_row_filter: bool = False,
 ) -> ExecutionPlan:
     """Combine configuration, tenant policy and per-request overrides into a plan.
 
@@ -223,7 +242,7 @@ def resolve_plan(
     policy = config.tenant_policy(request.scope.tenant_id)
     planner = _Planner(config, policy, execution, units)
     planner.index()
-    planner.single(Channel.GRAPH, GRAPH_UNIT, config.channels.graph)
+    planner.single(Channel.GRAPH, GRAPH_UNIT, config.channels.graph, row_restricted=has_row_filter)
     planner.single(Channel.STRUCTURE, STRUCTURE_UNIT, config.channels.structure)
 
     reranking = config.reranking.enabled if execution.reranking is None else execution.reranking

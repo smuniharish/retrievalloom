@@ -24,7 +24,7 @@ Pick the scenario closest to your application:
 | [Knowledge graph](knowledge-graph.md) | Platform/ops Q&A | Entity extraction and alias normalization, graph channel on Neo4j (or LadybugDB), graph + index fusion | `graph` extra; Neo4j optional |
 | [Policy manual](policy-manual.md) | Long structured documents | Structure channel over a sectioned policy and a custom consolidator | `structure` extra |
 | [Fact checking](fact-checking.md) | Claim verification | `RetrievalRequest(..., claims=[...])`, cross-encoder relevance, NLI verdicts, contradictions | models |
-| [HTTP service](http-service.md) | Retrieval as a service | FastAPI app with engine lifespan, `/ingest`, `/retrieve`, `/status`, `/health`, error mapping, Postman collection | `examples` group |
+| [HTTP service](http-service.md) | Retrieval as a service | FastAPI app with engine lifespan, an authentication hook, error mapping and a local Postman demo | `examples` group |
 | [Observability with Jaeger](observability-jaeger.md) | Tracing in production | agxai `OpenTelemetryObservability`, OTLP export to Jaeger, trace ids in structlog | Jaeger optional |
 | [Durable restart](durable-restart.md) | Restarts and deploys | `data_dir` SQLite metadata + Qdrant vectors and learned-sparse index reused across processes | models, Qdrant |
 | [Pre-chunked and multi-representation](prechunked-and-multi-representation.md) | Bring your own chunks | Your own chunks with spans and pages, plus a section tree for the structure channel | `structure` extra |
@@ -61,7 +61,9 @@ time. The model adapters use `FlagEmbedding` and `transformers`, which are in th
 `examples` dependency group (`uv sync --group examples`), together with FastAPI, uvicorn,
 httpx, asyncpg, the `neo4j` driver and the OpenTelemetry SDK and OTLP exporter.
 
-All services start with the compose file shipped with the examples. Every image is pinned:
+Start the local services with the examples' Compose file. It uses versioned
+images and publishes ports on `127.0.0.1`. The example credentials and services
+are for local development. Do not expose them on a shared network.
 
 ```bash
 podman compose -f examples/compose.yaml up -d   # or: docker compose -f ... up -d

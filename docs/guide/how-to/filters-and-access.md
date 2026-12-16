@@ -156,6 +156,10 @@ asyncio.run(main())
   It denies by default, even when the principal can manage a tenant.
 - `row_filter(principal, scope)` runs for each retrieval. The engine combines
   it with the request's filters using `And`, so callers cannot widen it.
+  A mandatory row filter disables graph traversal for that request: graph
+  results can carry paths through documents whose visibility the graph retriever
+  cannot verify. For graph search across an access-controlled corpus, separate
+  documents into scopes whose full graph each caller is allowed to read.
 - `principal` is an opaque string you pass to each call. Authenticate callers
   before you pass it.
 

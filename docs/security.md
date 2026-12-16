@@ -1,10 +1,8 @@
 # Security
 
-Deploy RetrievalLoom with confidence that one customer never sees another's
-data, and know exactly which decisions remain yours. RetrievalLoom stores your
-documents and the indexes built from them, so its stores are as sensitive as
-the source content. This page lists what the library enforces by itself, what
-your deployment must still decide, and how stored data is erased.
+RetrievalLoom stores documents and their indexes. Protect both as you would the
+source content. The library enforces scope boundaries; your application
+authenticates callers and decides which scopes and documents they may access.
 
 ## What RetrievalLoom enforces
 
@@ -28,7 +26,9 @@ your deployment must still decide, and how stored data is erased.
   against the reference; possessing a task reference does not grant access. The
   policy's `row_filter` is combined with the request's own filters before
   retrieval, and it is part of the result cache key, so principals with
-  different row filters never share cached results.
+  different row filters never share cached results. Graph traversal is skipped
+  when the policy supplies a row filter because it cannot authorize each step
+  of a path. Unrestricted requests can still use graph search.
 - **Administrative maintenance is separate.** Only
   `run_global_lifecycle_once(GlobalLifecycleRoundRequest(principal=...))` requests
   a manual round across all scopes. It uses `Action.ADMIN_LIFECYCLE`, which
@@ -65,8 +65,8 @@ these in your deployment:
 
 ## Erasure and retention
 
-You can honor erasure requests completely: `purge` removes a document from
-every index and from the metadata store.
+`purge` removes a document from RetrievalLoom's indexes and metadata store.
+Backups, logs and other external copies have separate retention policies.
 
 - **`delete` is a tombstone.** It hides a document from retrieval at once, and
   the index lifecycle then removes its index entries. The metadata store keeps

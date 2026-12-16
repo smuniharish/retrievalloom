@@ -240,6 +240,7 @@ class RetrievalPipeline:
             channel_fusion=self._c.channel_fusion,
             has_reranker=self._c.reranker is not None,
             has_nli=self._c.nli is not None,
+            has_row_filter=row_filter is not None,
         )
         run = _Run(
             request=request,
