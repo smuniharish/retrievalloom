@@ -50,6 +50,7 @@ CROSS_SCOPE: dict[str, Call] = {
     "get_documents": lambda tx: tx.get_documents(OTHER, ["doc-1"]),
     "put_documents": lambda tx: tx.put_documents([(document(OTHER, "d"), None)]),
     "list_documents": lambda tx: tx.list_documents(OTHER.key),
+    "list_document_ids": lambda tx: tx.list_document_ids(OTHER.key),
     "list_document_metadata": lambda tx: tx.list_document_metadata(OTHER.key),
     "count_documents": lambda tx: tx.count_documents(OTHER.key),
     "put_version": lambda tx: tx.put_version(OTHER.key, version(OTHER, "d", 1)),

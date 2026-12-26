@@ -26,6 +26,7 @@ from retrievalloom.domain.hashing import random_id
 from retrievalloom.domain.records import Channel, TaskKind, TaskState
 from retrievalloom.domain.reports import (
     DeleteReport,
+    DocumentIdPage,
     GenerationStatus,
     HealthReport,
     HealthStatus,
@@ -102,6 +103,7 @@ if TYPE_CHECKING:
         GlobalLifecycleRoundRequest,
         IngestionRequest,
         LifecycleRoundRequest,
+        ListDocumentIdsRequest,
         PurgeRequest,
         RebuildRequest,
         RetrievalRequest,
@@ -345,7 +347,10 @@ class RetrievalEngine:
                 return await self._record_write(runtime, report)
 
     async def delete(self, request: DeleteRequest) -> DeleteReport:
-        """Delete documents; they leave retrieval results of later snapshots immediately.
+        """Tombstone documents so later retrieval snapshots do not return them.
+
+        Stored content and history are retained until ``purge()`` or configured
+        lifecycle cleanup. Use ``purge()`` when physical erasure is required.
 
         Raises:
             AccessDeniedError: The access policy denied the operation.
@@ -537,6 +542,37 @@ class RetrievalEngine:
                     for generation in generations
                 ),
                 tasks=task_counts,
+            )
+
+    async def list_ids(self, request: ListDocumentIdsRequest) -> DocumentIdPage:
+        """Page through the stored document IDs in one scope without modifying them.
+
+        By default both active and deleted documents are included. Each page
+        reads the current store independently, not a multi-page snapshot.
+
+        Raises:
+            AccessDeniedError: The policy denies listing or restricts document visibility.
+        """
+        scope = request.scope
+        async with self._operation() as runtime:
+            await self._authorize(runtime, request.principal, scope, Action.LIST_IDS)
+            if await runtime.access.row_filter(request.principal, scope) is not None:
+                raise AccessDeniedError(
+                    "document inventory requires unrestricted visibility in the scope",
+                    details={"action": Action.LIST_IDS.value},
+                )
+            async with runtime.store.transaction(scope, write=False) as transaction:
+                ids = await transaction.list_document_ids(
+                    scope.key,
+                    state=request.state,
+                    after_id=request.after_id,
+                    limit=request.limit + 1,
+                )
+            page = tuple(ids[: request.limit])
+            return DocumentIdPage(
+                scope=scope,
+                document_ids=page,
+                next_after_id=page[-1] if len(ids) > request.limit else None,
             )
 
     async def health(self) -> HealthReport:

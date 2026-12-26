@@ -49,9 +49,10 @@ from retrievalloom.domain.inputs import (
     TextRepresentation,
     TextSpan,
 )
-from retrievalloom.domain.records import Channel, MissingIndexPolicy
+from retrievalloom.domain.records import Channel, DocumentState, MissingIndexPolicy
 from retrievalloom.domain.reports import (
     DeleteReport,
+    DocumentIdPage,
     HealthReport,
     HealthStatus,
     IngestReport,
@@ -66,6 +67,7 @@ from retrievalloom.domain.requests import (
     GlobalLifecycleRoundRequest,
     IngestionRequest,
     LifecycleRoundRequest,
+    ListDocumentIdsRequest,
     PurgeRequest,
     RebuildRequest,
     RetrievalRequest,
@@ -136,7 +138,9 @@ __all__ = [
     "CoverageError",
     "DeleteReport",
     "DeleteRequest",
+    "DocumentIdPage",
     "DocumentInput",
+    "DocumentState",
     "EmbeddingValidationError",
     "EngineConfig",
     "EngineLimits",
@@ -172,6 +176,7 @@ __all__ = [
     "LifecycleRoundRequest",
     "LifecycleTaskRef",
     "LifecycleTaskResult",
+    "ListDocumentIdsRequest",
     "MethodConfig",
     "MigrationError",
     "MissingIndexPolicy",

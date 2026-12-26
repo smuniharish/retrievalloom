@@ -8,3 +8,5 @@ The engine is the only object most applications touch. See
 ::: retrievalloom.engine.create_retrieval_engine
 
 ::: retrievalloom.engine.EngineState
+
+::: retrievalloom.domain.requests.ListDocumentIdsRequest

@@ -235,6 +235,28 @@ class MetadataStoreContract(ComponentContract):
         assert [(key, dict(value)) for key, value in metadata] == [("doc-1", {"k": "v"})]
         assert list(deleted) == list(after) == []
 
+    async def test_list_document_ids(self, component: Any) -> None:
+        """IDs are scoped, ordered, state-filterable and paged after an exclusive boundary."""
+        tombstone = document(SCOPE, "doc-2", state=DocumentState.DELETED, deleted_at=utc_now())
+        async with component.transaction(write=True) as tx:
+            await tx.ensure_scope(SCOPE)
+            await tx.ensure_scope(OTHER_SCOPE)
+            await tx.put_documents(
+                [
+                    (document(SCOPE, "doc-3"), None),
+                    (tombstone, None),
+                    (document(SCOPE, "doc-1"), None),
+                    (document(OTHER_SCOPE, "doc-0"), None),
+                ]
+            )
+        async with component.transaction(SCOPE, write=False) as tx:
+            assert list(await tx.list_document_ids(SCOPE.key, limit=2)) == ["doc-1", "doc-2"]
+            assert list(await tx.list_document_ids(SCOPE.key, after_id="doc-2")) == ["doc-3"]
+            deleted = await tx.list_document_ids(SCOPE.key, state=DocumentState.DELETED)
+            assert list(deleted) == ["doc-2"]
+            with pytest.raises(TenantIsolationError):
+                await tx.list_document_ids(OTHER_SCOPE.key)
+
     async def test_rollback_on_exception(self, component: Any) -> None:
         """A failing transaction leaves no trace."""
         message = "boom"

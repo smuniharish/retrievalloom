@@ -137,3 +137,11 @@ class ScopeStatus(VersionedModel):
     coverage: dict[str, dict[str, int]] = Field(default_factory=dict)
     generations: tuple[GenerationStatus, ...] = ()
     tasks: dict[str, int] = Field(default_factory=dict)
+
+
+class DocumentIdPage(VersionedModel):
+    """Stored document IDs in ascending order; ``next_after_id`` is absent at the end."""
+
+    scope: Scope
+    document_ids: tuple[Identifier, ...]
+    next_after_id: Identifier | None = None

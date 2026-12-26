@@ -282,6 +282,7 @@ class _DefaultsTransaction(SQLiteTransaction):
 
     snapshot_marker = MetadataTransactionABC.snapshot_marker
     get_change_seqs = MetadataTransactionABC.get_change_seqs
+    list_document_ids = MetadataTransactionABC.list_document_ids
     set_documents_objects_state = MetadataTransactionABC.set_documents_objects_state
     retract_contributions = MetadataTransactionABC.retract_contributions
     get_lineage_many = MetadataTransactionABC.get_lineage_many

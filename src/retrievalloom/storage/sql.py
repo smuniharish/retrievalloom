@@ -128,6 +128,18 @@ def _current_revision(connection: Connection) -> str | None:
     return context.get_current_revision()
 
 
+def _document_page_conditions(
+    scope_key: str, state: DocumentState | None, after_id: str | None
+) -> list[sa.ColumnElement[bool]]:
+    columns = t.documents.c
+    conditions = [columns.scope_key == scope_key]
+    if state is not None:
+        conditions.append(columns.state == state.value)
+    if after_id is not None:
+        conditions.append(columns.document_id > after_id)
+    return conditions
+
+
 class SQLAlchemyMetadataStore(DocumentMetadataStoreABC):
     """Shared implementation of the SQL metadata stores.
 
@@ -666,13 +678,24 @@ class SQLAlchemyTransaction(MetadataTransactionABC):
         """Page through documents."""
         self._guard(scope_key)
         scope = await self._scope_of(scope_key)
-        query = sa.select(t.documents).where(t.documents.c.scope_key == scope_key)
-        if state is not None:
-            query = query.where(t.documents.c.state == state.value)
-        if after_id is not None:
-            query = query.where(t.documents.c.document_id > after_id)
+        query = sa.select(t.documents).where(*_document_page_conditions(scope_key, state, after_id))
         rows = (await self._exec(query.order_by(t.documents.c.document_id).limit(limit))).all()
         return [self._document(row, scope) for row in rows]
+
+    async def list_document_ids(
+        self,
+        scope_key: str,
+        *,
+        state: DocumentState | None = None,
+        after_id: str | None = None,
+        limit: int = 1000,
+    ) -> Sequence[str]:
+        """Page through document IDs without loading their metadata."""
+        self._guard(scope_key)
+        document_id = t.documents.c.document_id
+        query = sa.select(document_id).where(*_document_page_conditions(scope_key, state, after_id))
+        rows = await self._exec(query.order_by(document_id).limit(limit))
+        return rows.scalars().all()
 
     async def list_document_metadata(
         self,
@@ -686,12 +709,8 @@ class SQLAlchemyTransaction(MetadataTransactionABC):
         self._guard(scope_key)
         columns = t.documents.c
         query = sa.select(columns.document_id, columns.metadata).where(
-            columns.scope_key == scope_key
+            *_document_page_conditions(scope_key, state, after_id)
         )
-        if state is not None:
-            query = query.where(columns.state == state.value)
-        if after_id is not None:
-            query = query.where(columns.document_id > after_id)
         rows = (await self._exec(query.order_by(columns.document_id).limit(limit))).all()
         return [(row.document_id, row.metadata) for row in rows]
 

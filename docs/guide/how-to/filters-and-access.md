@@ -149,9 +149,12 @@ asyncio.run(main())
 
 - `authorize(principal, scope, action)` runs before `ingest`, `delete`,
   `purge` (authorized as `delete`), `retrieve`, `backfill`, `rebuild`,
-  `status`, `wait_for`, and `run_lifecycle_once`. A denial raises
+  `status`, `list_ids`, `wait_for`, and `run_lifecycle_once`. A denial raises
   `AccessDeniedError` with the action and reason in `details`. A task wait
   checks the task's persisted scope.
+- Grant `Action.LIST_IDS` only to principals allowed to inventory a whole
+  scope, including its tombstones. If `row_filter(principal, scope)` returns a
+  filter, the engine denies listing rather than returning an incomplete inventory.
 - `authorize_global(principal, action)` controls global maintenance separately.
   It denies by default, even when the principal can manage a tenant.
 - `row_filter(principal, scope)` runs for each retrieval. The engine combines

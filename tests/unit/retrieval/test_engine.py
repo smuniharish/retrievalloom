@@ -27,6 +27,7 @@ from retrievalloom import (
     LifecycleError,
     LifecycleRoundRequest,
     LifecycleTaskRef,
+    ListDocumentIdsRequest,
     OperationTimeoutError,
     ProvenanceError,
     PurgeRequest,
@@ -380,6 +381,14 @@ def _retrieval(overrides: dict[str, object]) -> RetrievalRequest:
         ),
         (lambda: IngestionRequest(documents=[], scope=ACME), ("documents",)),
         (lambda: DeleteRequest(document_ids=[], scope=ACME), ("document_ids",)),
+        (lambda: ListDocumentIdsRequest(scope=ACME, limit=0), ("limit",)),
+        (lambda: ListDocumentIdsRequest(scope=ACME, limit=1001), ("limit",)),
+        (lambda: ListDocumentIdsRequest(scope=ACME, limit=True), ("limit",)),
+        (lambda: ListDocumentIdsRequest(scope=ACME, after_id=""), ("after_id",)),
+        (
+            lambda: ListDocumentIdsRequest.model_validate({"scope": ACME, "state": "bogus"}),
+            ("state",),
+        ),
         (lambda: BackfillRequest(scope=ACME, channels=["bogus"]), ("channels", 0)),
         (lambda: RebuildRequest(scope=ACME, channel="index", method=""), ("method",)),
         (lambda: TaskWaitRequest.model_validate({"task": TASK, "timeout": int("0")}), ("timeout",)),
@@ -446,6 +455,23 @@ async def test_row_filter_and_retrieve_authorization() -> None:
             await engine.retrieve(RetrievalRequest(query="asyncio", scope=ACME, principal="bob"))
     assert _docs(bob) == {"d2"}
     assert _docs(alice) == {"d1", "d2"}
+
+
+async def test_list_ids_requires_its_own_permission_and_full_visibility() -> None:
+    policy = TablePolicy(filters={"bob": Eq(field="lang", value="de")})
+    async with opened(components=Components(access_policy=policy)) as engine:
+        await engine.ingest(IngestionRequest(documents=DOCS, scope=ACME))
+        with pytest.raises(AccessDeniedError, match="requires unrestricted visibility"):
+            await engine.list_ids(ListDocumentIdsRequest(scope=ACME, principal="bob"))
+
+        request = ListDocumentIdsRequest(scope=ACME, principal="alice")
+        assert (await engine.list_ids(request)).document_ids == ("d1", "d2")
+        policy.denied = {Action.LIST_IDS}
+        status = await engine.status(StatusRequest(scope=ACME, principal="alice"))
+        assert status.documents_active == 2
+        with pytest.raises(AccessDeniedError) as caught:
+            await engine.list_ids(request)
+        assert caught.value.details["action"] == "list_ids"
 
 
 async def test_tenants_are_isolated_across_operations() -> None:

@@ -41,6 +41,7 @@ class Action(StrEnum):
     BACKFILL = "backfill"
     REBUILD = "rebuild"
     STATUS = "status"
+    LIST_IDS = "list_ids"
     WAIT = "wait"
     LIFECYCLE_ROUND = "lifecycle_round"
     ADMIN_LIFECYCLE = "admin_lifecycle"

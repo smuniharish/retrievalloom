@@ -14,7 +14,7 @@ from pydantic import Field, Strict, model_validator
 from retrievalloom.domain.base import FrozenModel, Identifier
 from retrievalloom.domain.filters import FilterExpression
 from retrievalloom.domain.inputs import DocumentInput, Scope
-from retrievalloom.domain.records import Channel
+from retrievalloom.domain.records import Channel, DocumentState
 from retrievalloom.domain.reports import LifecycleTaskRef
 from retrievalloom.domain.retrieval import RetrievalExecutionConfig
 
@@ -32,7 +32,7 @@ class IngestionRequest(FrozenModel):
 
 
 class DeleteRequest(FrozenModel):
-    """Delete documents; they leave retrieval results immediately."""
+    """Hide documents from new retrievals; use ``PurgeRequest`` for erasure."""
 
     document_ids: _DocumentIds
     scope: Scope
@@ -98,6 +98,20 @@ class StatusRequest(FrozenModel):
     principal: _Id | None = None
 
 
+class ListDocumentIdsRequest(FrozenModel):
+    """List stored document IDs, including tombstones unless ``state`` is set.
+
+    Pass the previous page's ``next_after_id`` as ``after_id`` to continue
+    within the same scope and state filter.
+    """
+
+    scope: Scope
+    state: DocumentState | None = None
+    after_id: _Id | None = None
+    limit: Annotated[int, Strict(), Field(ge=1, le=1000)] = 100
+    principal: _Id | None = None
+
+
 class TaskWaitRequest(FrozenModel):
     """Wait until ``task`` is terminal, for at most ``timeout`` seconds (unbounded if ``None``)."""
 
@@ -125,6 +139,7 @@ __all__ = [
     "GlobalLifecycleRoundRequest",
     "IngestionRequest",
     "LifecycleRoundRequest",
+    "ListDocumentIdsRequest",
     "PurgeRequest",
     "RebuildRequest",
     "RetrievalRequest",

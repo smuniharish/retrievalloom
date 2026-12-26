@@ -203,6 +203,20 @@ class MetadataTransactionABC(ABC):
     ) -> Sequence[DocumentRecord]:
         """Page through documents ordered by ``document_id``."""
 
+    async def list_document_ids(
+        self,
+        scope_key: str,
+        *,
+        state: DocumentState | None = None,
+        after_id: str | None = None,
+        limit: int = 1000,
+    ) -> Sequence[str]:
+        """Page through document IDs with the same ordering as ``list_documents``."""
+        documents = await self.list_documents(
+            scope_key, state=state, after_id=after_id, limit=limit
+        )
+        return [document.document_id for document in documents]
+
     @abstractmethod
     async def list_document_metadata(
         self,

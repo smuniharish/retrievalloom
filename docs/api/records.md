@@ -19,6 +19,8 @@ Reports returned by the engine and the lifecycle records behind
 
 ::: retrievalloom.domain.reports.ScopeStatus
 
+::: retrievalloom.domain.reports.DocumentIdPage
+
 ::: retrievalloom.domain.reports.GenerationStatus
 
 ::: retrievalloom.domain.reports.HealthReport

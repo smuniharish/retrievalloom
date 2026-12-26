@@ -102,9 +102,12 @@ because that provenance now participates in the hash. The result per document is
 
 Each ingest of a document is an *appearance* with an idempotency key. The key
 comes from `appearance_id` if you set it, else from
-`delivery.source_system` + `delivery.delivery_id`, else it is generated. Send
-the same `appearance_id` again and you get `replayed`. When the key is
-generated and the same content arrives again within
+`delivery.source_system` + `delivery.delivery_id`, else it is generated.
+A delivery ID on its own is not an idempotency key. Reuse either explicit key
+for retries of the same document in the same scope: a retained, committed
+appearance returns `replayed`. Use a fresh key for an intentional new write
+or repair. Replay protection ends when the event expires or is purged.
+When the key is generated and the same content arrives again within
 `redelivery_window_seconds`, the report carries a `possible_redelivery`
 warning.
 
@@ -120,6 +123,37 @@ objects from every index. The `DeleteReport` lists `deleted`,
 store as a tombstone until `purge(PurgeRequest(document_ids=..., scope=...))` erases it, or until
 maintenance erases it after `LifecycleConfig.purge_after`. See
 [Deletion, erasure and retention](lifecycle.md#deletion-erasure-and-retention).
+
+## Document inventory
+
+Use `list_ids()` to compare the IDs you expect with those stored in a scope.
+Unlike `status()`, it returns the IDs rather than aggregate counts. The default
+includes both active documents and tombstones. Set `state=DocumentState.ACTIVE`
+for active IDs only, or `state=DocumentState.DELETED` for tombstones only.
+
+```python
+from retrievalloom import ListDocumentIdsRequest
+
+after_id = None
+while True:
+    page = await engine.list_ids(
+        ListDocumentIdsRequest(scope=scope, principal=principal, after_id=after_id)
+    )
+    for document_id in page.document_ids:
+        print(document_id)
+    after_id = page.next_after_id
+    if after_id is None:
+        break
+```
+
+Pages are ordered by document ID. The default page size is 100 and the maximum
+is 1,000. Keep the scope and state filter the same across pages. Each page
+reads the current store, so concurrent writes can change what a scan sees.
+Quiesce those writes if you need an exact comparison before removing anything.
+
+Listing requires `Action.LIST_IDS` and unrestricted document visibility in the
+scope. A missing ID only establishes absence from the document inventory, not
+from backups, external copies, or indexes examined independently of the metadata store.
 
 ## Reserved filter fields
 
