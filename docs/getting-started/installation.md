@@ -30,14 +30,12 @@ Install an extra only when you need the feature it adds:
 
 !!! warning "LadybugDB on Windows"
 
-    The Windows wheel of `ladybug` (0.22.3) does not bundle the OpenSSL DLLs its native
-    extension links against (`libssl-3-x64.dll`, `libcrypto-3-x64.dll`). It finds them
-    only when the interpreter's own `ssl` module has already loaded DLLs with those names,
-    which is the case for uv-managed Python builds (`uv python install`). On interpreters
-    that name them differently, including python.org-based builds, using the graph store
-    fails with `DLL load failed while importing _lbug`. Use a uv-managed Python, or put
-    OpenSSL 3 DLLs with those names on the DLL search path (for example
-    `choco install openssl.light`). Upstream treats this as intended: see
+    The graph extra uses LadybugDB's native Windows extension, which needs OpenSSL 3
+    DLLs. Use a uv-managed Python (`uv python install`), whose `ssl` module loads
+    DLLs with the names LadybugDB expects. If another Python build reports
+    `DLL load failed while importing _lbug`, switch to a uv-managed interpreter or
+    make the matching OpenSSL DLLs (`libssl-3-x64.dll` and `libcrypto-3-x64.dll` on
+    x64) available to the DLL loader. See
     [LadybugDB/ladybug#775](https://github.com/LadybugDB/ladybug/issues/775).
 
 ## What the base install includes

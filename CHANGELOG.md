@@ -5,7 +5,13 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.1.1] - 2026-12-26
+
+### Added
+
+- `list_ids(ListDocumentIdsRequest(...))` pages through stored document IDs in
+  one scope. It includes tombstones by default and requires the `LIST_IDS`
+  action and unrestricted document visibility.
 
 ### Changed
 
@@ -17,9 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the application's authenticated `principal`.
 - Custom metadata stores need `MetadataTransactionABC.purge_scoped_expired_leases`
   for scoped maintenance; the engine never falls back to global lease cleanup.
-- Updated dependencies and the lockfile against PyPI. With refresh-engine 3,
-  custom `EngineResources.metrics` sinks now receive a `MetricMeasurement` in
-  each `increment` and `observe` call.
+- Updated dependencies and the lockfile against PyPI, including Qdrant Client
+  1.21, RapidFuzz 4, and LadybugDB 0.24.
+- With refresh-engine 3, custom `EngineResources.metrics` sinks now receive a
+  `MetricMeasurement` in each `increment` and `observe` call.
 - Updated the AGXAI integration and examples for `XAIConfig`, typed run requests,
   and provenance recorded in the active run.
 
